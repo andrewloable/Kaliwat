@@ -6,6 +6,8 @@ Open-source, **browser-only** family tree maker. Angular front end, no backend �
 
 No sign-up, no upload — open it and hit **"try a sample tree"** to explore, or import your own `.ged`/`.gdz`.
 
+**Read the overview on loable.tech:** [Kaliwat — free browser-only family tree maker](https://loable.tech/kaliwat-family-tree-maker/).
+
 [![Kaliwat pedigree / tree view](docs/screenshots/tree.png)](https://kaliwat.loable.tech/)
 
 _Searchable people list with the same sample tree:_

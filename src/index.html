@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
 
   <!-- SEO -->
-  <meta name="description" content="Kaliwat is a free, open-source, browser-only family tree maker. Import & export GEDCOM (.ged) and GEDZIP (.gdz), add photos, and explore pedigree and family-tree views — all on your device. Your family data never leaves your browser.">
+  <meta name="description" content="Free, open-source family tree maker that runs in your browser. Import GEDCOM, add photos, print ancestor and descendant charts. No sign-up, no upload.">
   <link rel="canonical" href="https://kaliwat.loable.tech/">
 
   <!-- Open Graph -->
@@ -27,6 +27,23 @@
   <meta name="twitter:title" content="Kaliwat — Browser-only family tree maker">
   <meta name="twitter:description" content="Free, open-source, browser-only family tree maker. GEDCOM/GEDZIP import & export, photos, pedigree & family-tree views — your data never leaves your device.">
   <meta name="twitter:image" content="https://kaliwat.loable.tech/og-image.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Kaliwat",
+    "url": "https://kaliwat.loable.tech/",
+    "applicationCategory": "LifestyleApplication",
+    "operatingSystem": "Any modern web browser",
+    "description": "A free, open-source, browser-only family tree maker. GEDCOM and GEDZIP import and export, photos, ancestor, descendant and family views, and PDF export. Your data never leaves your browser.",
+    "isAccessibleForFree": true,
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "codeRepository": "https://github.com/andrewloable/Kaliwat",
+    "softwareHelp": "https://loable.tech/kaliwat-family-tree-maker/",
+    "license": "https://opensource.org/licenses/MIT",
+    "publisher": { "@type": "Organization", "name": "Loable Technologies", "url": "https://loable.tech/" }
+  }
+  </script>
   <!-- connect-src allows https so GEDCOM-referenced photos can be fetched once and
        cached locally; images still render only from blob:/data: (img-src), never a
        remote <img>. See MediaService.avatar (fetch-once-then-local). blob: is also
