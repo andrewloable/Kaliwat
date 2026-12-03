@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planTiles, planTarps, setJpegDpi, TARP, TARP_MIN_TEXT_IN, substituteVars, rasterScale, RASTER_LIMITS, inWindow } from './chart-export';
+import { planTiles, setPngDpi, fitTarp, TARP, substituteVars, rasterScale, RASTER_LIMITS, inWindow } from './chart-export';
 
 // A4 printable area in pt, roughly (595x842 minus 24pt margins each side).
 const A4_W = 547;
@@ -33,81 +33,72 @@ describe('planTiles', () => {
   });
 });
 
-describe('planTarps (6×8 ft)', () => {
-  const floor = TARP_MIN_TEXT_IN / 11; // inches per tree unit
-  const land = { w: TARP.long - 2 * TARP.margin, h: TARP.short - 2 * TARP.margin };
-  const box = (width: number, height: number, x = 0, y = 0) => ({ x, y, width, height });
+describe('fitTarp', () => {
+  const cw = TARP.long - 2 * TARP.margin, ch = TARP.short - 2 * TARP.margin;
 
-  it('fits a modest tree on one tarp, sideways when it is wide, scaled up to fill it', () => {
-    const p = planTarps(box(3000, 1500));
-    expect(p.cols * p.rows).toBe(1);
-    expect(p.orientation).toBe('landscape');
-    // fills the tarp's width exactly: no blank strip left over on that axis
-    expect(p.winW).toBeCloseTo(3000);
-    expect(p.scale).toBeGreaterThan(floor);
+  it('prints a wide drawing sideways, filling the tarp width', () => {
+    const f = fitTarp(4000, 1000);
+    expect(f.orientation).toBe('landscape');
+    expect(f.scale).toBeCloseTo(cw / 4000);
+    expect(f.winW).toBeCloseTo(4000); // no slack across
+    expect(f.winH).toBeGreaterThan(1000); // the slack is top and bottom
   });
 
-  it('never shrinks text below the floor: a huge tree goes on several tarps', () => {
-    const p = planTarps(box(20000, 3000));
-    expect(p.cols * p.rows).toBeGreaterThan(1);
-    expect(p.scale).toBeGreaterThanOrEqual(floor * (1 - 1e-9));
-    expect(p.cols * p.winW).toBeGreaterThanOrEqual(20000 - 1e-6);
-    expect(p.rows * p.winH).toBeGreaterThanOrEqual(3000 - 1e-6);
+  it('prints a tall drawing upright, as large as it fits', () => {
+    const f = fitTarp(1000, 3000);
+    expect(f.orientation).toBe('portrait');
+    expect(f.scale).toBeCloseTo(Math.min(ch / 1000, cw / 3000));
   });
 
-  it('fills the tarp grid instead of leaving a mostly empty last tarp', () => {
-    // just over one tarp wide at the floor scale: 2 tarps, and the tree spans both fully
-    const treeW = (land.w / floor) * 1.1;
-    const p = planTarps(box(treeW, 500));
-    expect(p.cols * p.rows).toBe(2);
-    expect(p.cols * p.winW).toBeCloseTo(treeW); // no slack across the row of tarps
-  });
-
-  it('turns the tarps when that needs fewer of them', () => {
-    // barely wide, but landscape needs 2×2 tarps and portrait only 2×1
-    const p = planTarps(box(4200, 4100));
-    expect(p.orientation).toBe('portrait');
-    expect(p.cols * p.rows).toBe(2);
+  it('picks the orientation that prints larger, even for a nearly square drawing', () => {
+    // 1000×1100 is (barely) tall, yet upright it is limited by the 71 in width; sideways by the 71 in height
+    const f = fitTarp(1000, 1100);
+    expect(f.scale).toBeCloseTo(Math.max(Math.min(cw / 1000, ch / 1100), Math.min(ch / 1000, cw / 1100)));
   });
 });
 
-describe('planTarps skips blank tarps', () => {
-  const floor = TARP_MIN_TEXT_IN / 11;
-  // two tarps wide and two tall at the floor scale, drawing only in two opposite corners
-  const tree = { x: 0, y: 0, width: (2 * (TARP.long - 2 * TARP.margin)) / floor, height: (2 * (TARP.short - 2 * TARP.margin)) / floor };
-  const pieces = [
-    { x: 10, y: 10, width: 200, height: 80 },
-    { x: tree.width - 210, y: tree.height - 90, width: 200, height: 80 },
-  ];
-
-  it('prints only the tarps that carry part of the drawing', () => {
-    const p = planTarps(tree, pieces);
-    expect(p.cols * p.rows).toBeGreaterThan(2);
-    expect(p.tiles.length).toBe(2);
-    // and every piece is on a printed tarp
-    for (const b of pieces) {
-      expect(p.tiles.some(({ r, c }) => inWindow(b, { x: p.offX + c * p.winW, y: p.offY + r * p.winH, width: p.winW, height: p.winH }))).toBe(true);
+describe('setPngDpi', () => {
+  // a minimal PNG: signature, IHDR (1×1), an old pHYs, IEND
+  const chunk = (type: string, data: number[]) => {
+    const body = [...type].map((c) => c.charCodeAt(0)).concat(data);
+    return [0, 0, 0, data.length, ...body, 0, 0, 0, 0]; // CRC unchecked by the parser under test
+  };
+  const png = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ...chunk('IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]),
+    ...chunk('pHYs', [0, 0, 0x0b, 0x13, 0, 0, 0x0b, 0x13, 1]),
+    ...chunk('IEND', []),
+  ]);
+  const chunks = (b: Uint8Array) => {
+    const out: { type: string; data: Uint8Array; crc: number }[] = [];
+    for (let at = 8; at < b.length;) {
+      const v = new DataView(b.buffer, b.byteOffset + at);
+      const len = v.getUint32(0);
+      out.push({ type: String.fromCharCode(...b.subarray(at + 4, at + 8)), data: b.subarray(at + 8, at + 8 + len), crc: v.getUint32(8 + len) });
+      at += 12 + len;
     }
+    return out;
+  };
+
+  it('puts one pHYs straight after IHDR at the given dots per inch', () => {
+    const c = chunks(setPngDpi(png, 150));
+    expect(c.map((x) => x.type)).toEqual(['IHDR', 'pHYs', 'IEND']);
+    const v = new DataView(c[1].data.buffer, c[1].data.byteOffset);
+    expect(v.getUint32(0)).toBe(5906); // 150 dpi in pixels per metre
+    expect(v.getUint32(4)).toBe(5906);
+    expect(c[1].data[8]).toBe(1); // metre
   });
 
-  it('prints the whole grid when nothing is measured', () => {
-    const p = planTarps(tree);
-    expect(p.tiles.length).toBe(p.cols * p.rows);
-  });
-});
-
-describe('setJpegDpi', () => {
-  it('stamps the JFIF density as dots per inch', () => {
-    const jfif = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
-    const out = setJpegDpi(jfif, 300);
-    expect(out[13]).toBe(1);
-    expect((out[14] << 8) | out[15]).toBe(300);
-    expect((out[16] << 8) | out[17]).toBe(300);
-  });
-
-  it('leaves a JPEG without a JFIF header alone', () => {
-    const exif = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, 8, 0x45, 0x78, 0x69, 0x66, 0, 0, 0, 0, 0, 0, 0, 0]);
-    expect(Array.from(setJpegDpi(exif.slice(), 300))).toEqual(Array.from(exif));
+  it('writes a valid CRC (the standard check value of "pHYs" + data)', () => {
+    const c = chunks(setPngDpi(png, 150))[1];
+    // CRC-32 of the ASCII string "123456789" is the well-known 0xCBF43926; check the table with it first
+    const crcOf = (bytes: number[]) => {
+      let x = 0xffffffff;
+      for (const b of bytes) { x ^= b; for (let k = 0; k < 8; k++) x = x & 1 ? 0xedb88320 ^ (x >>> 1) : x >>> 1; }
+      return (x ^ 0xffffffff) >>> 0;
+    };
+    expect(crcOf([...'123456789'].map((ch) => ch.charCodeAt(0)))).toBe(0xcbf43926);
+    expect(c.crc).toBe(crcOf([0x70, 0x48, 0x59, 0x73, ...c.data]));
   });
 });
 

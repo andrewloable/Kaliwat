@@ -4,7 +4,7 @@ import { MediaService } from '../../media/media.service';
 import type { PageFormat } from '../../export/chart-export';
 
 type Kind = 'file' | 'pdf' | 'tarp' | 'svg' | 'jpg';
-const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin JPG', svg: 'SVG', jpg: 'JPG' };
+const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin PNG', svg: 'SVG', jpg: 'JPG' };
 
 /**
  * Drop-down under the top bar's Export button: the GEDCOM file, plus the tree
@@ -42,7 +42,7 @@ const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin
         </div>
         <button type="button" class="item" [disabled]="!chartReady()" (click)="run('tarp')">
           <span class="title">Tarpaulin 6×8 ft</span>
-          <span class="hint">JPG at actual size; several tarps (zip) if one won't stay readable</span>
+          <span class="hint">this tree view on one tarp, as large as it fits (PNG)</span>
         </button>
         <button type="button" class="item" [disabled]="!chartReady()" (click)="run('svg')">
           <span class="title">SVG image</span>
@@ -60,6 +60,23 @@ const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin
           } @else {
             <p class="note" role="status">Exporting {{ busy() }}…</p>
           }
+        }
+        @if (photoNote(); as p) {
+          <div class="note warn" role="status">
+            <p>Exported. The smallest text prints {{ p.textIn.toFixed(2) }} in tall.</p>
+            @if (p.small) {
+              <p>That is under the {{ p.minIn }} in that reads well on a tarp: this view holds too many people for one
+                tarp. Choose One person's line for a smaller family, or a person further down the tree.</p>
+            }
+            @if (p.missing.length) {
+              <p>{{ p.missing.length }} {{ p.missing.length === 1 ? 'person has a photo' : 'people have photos' }} not downloaded
+                (or not an image), so the card prints initials: {{ list(p.missing) }}. Download the photos and export again.</p>
+            }
+            @if (p.soft.length) {
+              <p>{{ p.soft.length }} photo{{ p.soft.length === 1 ? ' is' : 's are' }} smaller than the {{ p.needPx }} px
+                the card needs, so {{ p.soft.length === 1 ? 'it' : 'they' }} will print soft: {{ list(p.soft) }}.</p>
+            }
+          </div>
         }
         @if (error()) {
           <p class="note error" role="alert">{{ error() }}</p>
@@ -97,6 +114,7 @@ const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin
     }
     .note { margin: 0.25rem 0.65rem; font-size: 0.8125rem; color: var(--ink-soft); }
     .error { color: #a23b2d; }
+    .warn { max-height: 40vh; overflow-y: auto; p { margin: 0 0 0.35rem; } }
   `],
 })
 export class ExportMenuComponent {
@@ -110,11 +128,20 @@ export class ExportMenuComponent {
   readonly isOpen = signal(false);
   readonly busy = signal<string | null>(null);
   readonly error = signal<string | null>(null);
+  /** After a tarp export: text that prints too small, photos that print soft or as initials (the menu stays open). */
+  readonly photoNote = signal<{ textIn: number; small: boolean; minIn: number; soft: { name: string; px: number }[]; missing: string[]; needPx: number } | null>(null);
+
+  /** Up to 12 names, then a count; a photo's pixels in brackets. */
+  list(items: (string | { name: string; px: number })[]): string {
+    const names = items.slice(0, 12).map((x) => (typeof x === 'string' ? x : `${x.name} (${x.px} px)`));
+    return names.join(', ') + (items.length > 12 ? ` and ${items.length - 12} more` : '');
+  }
   readonly pdfSize = signal<PageFormat>('a4');
   readonly chartReady = computed(() => !!this.exportService.chart() && !this.busy());
 
   toggle(): void {
     this.error.set(null);
+    this.photoNote.set(null);
     if (this.isOpen()) return this.close();
     this.opener = document.activeElement as HTMLElement | null;
     this.isOpen.set(true);
@@ -138,13 +165,19 @@ export class ExportMenuComponent {
     if (this.busy() || (kind !== 'file' && !chart)) return;
     this.busy.set(LABEL[kind]);
     this.error.set(null);
+    this.photoNote.set(null);
     try {
       if (kind === 'file') {
         await this.exportService.export();
       } else {
         const chartExport = await import('../../export/chart-export'); // lazy: only when used
         if (kind === 'pdf') await chartExport.exportTreePdf(chart!, this.pdfSize());
-        else if (kind === 'tarp') await chartExport.exportTreeTarp(chart!);
+        else if (kind === 'tarp') {
+          const r = await chartExport.exportTreeTarp(chart!);
+          const small = r.textIn < chartExport.TARP_MIN_TEXT_IN;
+          // keep the menu open to show what will print badly
+          if (small || r.soft.length || r.missing.length) return this.photoNote.set({ ...r, small, minIn: chartExport.TARP_MIN_TEXT_IN });
+        }
         else if (kind === 'svg') await chartExport.exportTreeSvg(chart!);
         else await chartExport.exportTreeJpg(chart!);
       }

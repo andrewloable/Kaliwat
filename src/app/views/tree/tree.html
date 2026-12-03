@@ -79,7 +79,7 @@
           }
         }
         @for (node of layout().nodes; track node.id) {
-          <g class="card-node" [class.focus-node]="node.isFocus"
+          <g class="card-node" [class.focus-node]="node.isFocus" [attr.data-photo]="node.person.mediaIds.length ? '' : null"
              [attr.transform]="'translate(' + node.x + ',' + node.y + ')'"
              role="button" tabindex="0"
              [attr.aria-label]="displayName(node.person)"
