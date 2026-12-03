@@ -179,7 +179,7 @@ export function rasterScale(w: number, h: number, lim: RasterLimits = RASTER_LIM
   return Math.min(3, lim.side / w, lim.side / h, Math.sqrt(lim.area / (w * h)));
 }
 
-function save(blob: Blob, filename: string): void {
+export function save(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -193,7 +193,7 @@ function paperColour(): string {
 }
 
 /** Photos are blob: URLs that die outside this page; embed them as data: URIs. */
-async function embedPhotos(root: SVGElement): Promise<void> {
+export async function embedPhotos(root: SVGElement): Promise<void> {
   await Promise.all(Array.from(root.querySelectorAll('image')).map(async (img) => {
     const href = img.getAttribute('href');
     if (!href?.startsWith('blob:')) return;
@@ -353,7 +353,7 @@ export function setPngDpi(png: Uint8Array, dpi: number): Uint8Array {
 }
 
 /** One tarp sheet: the tree window drawn into the printable area, paper-coloured hem around it. */
-async function rasterizeSheet(svg: SVGSVGElement, win: Box, dpi: number, sheetW: number, sheetH: number, label: string): Promise<Blob> {
+export async function rasterizeSheet(svg: SVGSVGElement, win: Box, dpi: number, sheetW: number, sheetH: number, label: string, background = paperColour()): Promise<Blob> {
   const m = Math.round(TARP.margin * dpi);
   const W = Math.round(sheetW * dpi);
   const H = Math.round(sheetH * dpi);
@@ -367,7 +367,7 @@ async function rasterizeSheet(svg: SVGSVGElement, win: Box, dpi: number, sheetW:
     canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('canvas unavailable');
-    ctx.fillStyle = paperColour();
+    ctx.fillStyle = background;
     ctx.fillRect(0, 0, W, H);
     if (ctx.getImageData(0, 0, 1, 1).data[3] !== 255) throw new Error('canvas too large');
     ctx.drawImage(img, m, m, W - 2 * m, H - 2 * m);

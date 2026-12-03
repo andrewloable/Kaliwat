@@ -27,6 +27,8 @@ export class ExportService {
 
   /** The tree view's rendered chart layer while it is on screen (for PDF/SVG/JPG export). */
   readonly chart = signal<SVGGElement | null>(null);
+  /** The ids of the people the tree view shows (its scope: everyone, or one person's line), while it is on screen. */
+  shownPeople: (() => string[]) | null = null;
 
   /** Number of cached photo blobs for a tree — decides .gdz vs .ged. */
   async cachedMediaCount(treeId: string): Promise<number> {

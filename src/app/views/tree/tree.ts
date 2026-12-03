@@ -211,6 +211,7 @@ export class TreeViewComponent implements AfterViewInit, OnDestroy {
     svg.call(this.zoomBehavior);
     this.zoomBehavior.transform(svg, zoomIdentity.translate(40, 40));
     this.exportService.chart.set(layer); // the Export menu renders PDF/SVG/JPG from it
+    this.exportService.shownPeople = () => this.layout().nodes.flatMap((n) => (n.person ? [n.person.id] : []));
 
     // The canvas can change size (window resize, rotation): centre again, unless the reader moved the drawing.
     if (typeof ResizeObserver === 'function') {
@@ -226,6 +227,7 @@ export class TreeViewComponent implements AfterViewInit, OnDestroy {
     this.resizeObserver?.disconnect();
     clearTimeout(this.resizeTimer);
     this.exportService.chart.set(null);
+    this.exportService.shownPeople = null;
     if (this.svgEl) {
       select<SVGSVGElement, unknown>(this.svgEl.nativeElement).on('.zoom', null);
     }

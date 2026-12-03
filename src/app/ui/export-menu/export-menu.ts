@@ -1,10 +1,11 @@
 import { Component, ElementRef, HostListener, Injector, afterNextRender, computed, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { ExportService } from '../../export/export.service';
 import { MediaService } from '../../media/media.service';
+import { TreeStore } from '../../core/tree-store/tree.store';
 import type { PageFormat } from '../../export/chart-export';
 
-type Kind = 'file' | 'pdf' | 'tarp' | 'svg' | 'jpg';
-const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin PNG', svg: 'SVG', jpg: 'JPG' };
+type Kind = 'file' | 'pdf' | 'tarp' | 'packed' | 'svg' | 'jpg';
+const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin PNG', packed: 'packed tarpaulin PNG', svg: 'SVG', jpg: 'JPG' };
 
 /**
  * Drop-down under the top bar's Export button: the GEDCOM file, plus the tree
@@ -44,6 +45,10 @@ const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin
           <span class="title">Tarpaulin 6×8 ft</span>
           <span class="hint">this tree view on one tarp, as large as it fits (PNG)</span>
         </button>
+        <button type="button" class="item" [disabled]="!chartReady()" (click)="run('packed')">
+          <span class="title">Tarp, packed (6x8 ft, one panel)</span>
+          <span class="hint">the people in this tree view, cards packed tight, large even text (PNG)</span>
+        </button>
         <button type="button" class="item" [disabled]="!chartReady()" (click)="run('svg')">
           <span class="title">SVG image</span>
           <span class="hint">vector, sharp at any zoom</span>
@@ -75,6 +80,18 @@ const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin
             @if (p.soft.length) {
               <p>{{ p.soft.length }} photo{{ p.soft.length === 1 ? ' is' : 's are' }} smaller than the {{ p.needPx }} px
                 the card needs, so {{ p.soft.length === 1 ? 'it' : 'they' }} will print soft: {{ list(p.soft) }}.</p>
+            }
+          </div>
+        }
+        @if (packedNote(); as p) {
+          <div class="note warn" role="status">
+            <p>Exported {{ p.cards }} people. Their text prints {{ p.textPt.toFixed(1) }} pt tall.</p>
+            @if (!p.meetsTarget) {
+              <p>Best effort: under the 16 pt that reads well on a wall. Choose One person's line for a smaller family.</p>
+            }
+            @if (p.missingPhotos) {
+              <p>{{ p.missingPhotos }} {{ p.missingPhotos === 1 ? 'photo is' : 'photos are' }} not downloaded, so
+                {{ p.missingPhotos === 1 ? 'that card prints' : 'those cards print' }} without one.</p>
             }
           </div>
         }
@@ -121,6 +138,7 @@ export class ExportMenuComponent {
   protected readonly exportService = inject(ExportService);
   protected readonly media = inject(MediaService);
   private readonly host = inject(ElementRef<HTMLElement>);
+  private readonly store = inject(TreeStore);
   private readonly injector = inject(Injector);
   // The button that opened the menu: Escape and an outside click give focus back to it.
   private opener: HTMLElement | null = null;
@@ -130,6 +148,8 @@ export class ExportMenuComponent {
   readonly error = signal<string | null>(null);
   /** After a tarp export: text that prints too small, photos that print soft or as initials (the menu stays open). */
   readonly photoNote = signal<{ textIn: number; small: boolean; minIn: number; soft: { name: string; px: number }[]; missing: string[]; needPx: number } | null>(null);
+  /** After a packed tarp export: how large the text prints (the menu stays open to say so). */
+  readonly packedNote = signal<{ textPt: number; meetsTarget: boolean; cards: number; missingPhotos: number } | null>(null);
 
   /** Up to 12 names, then a count; a photo's pixels in brackets. */
   list(items: (string | { name: string; px: number })[]): string {
@@ -142,6 +162,7 @@ export class ExportMenuComponent {
   toggle(): void {
     this.error.set(null);
     this.photoNote.set(null);
+    this.packedNote.set(null);
     if (this.isOpen()) return this.close();
     this.opener = document.activeElement as HTMLElement | null;
     this.isOpen.set(true);
@@ -166,6 +187,7 @@ export class ExportMenuComponent {
     this.busy.set(LABEL[kind]);
     this.error.set(null);
     this.photoNote.set(null);
+    this.packedNote.set(null);
     try {
       if (kind === 'file') {
         await this.exportService.export();
@@ -177,6 +199,18 @@ export class ExportMenuComponent {
           const small = r.textIn < chartExport.TARP_MIN_TEXT_IN;
           // keep the menu open to show what will print badly
           if (small || r.soft.length || r.missing.length) return this.photoNote.set({ ...r, small, minIn: chartExport.TARP_MIN_TEXT_IN });
+        }
+        else if (kind === 'packed') {
+          const { exportPackedTarp } = await import('../../export/tarp-render');
+          const shown = new Set(this.exportService.shownPeople?.() ?? []);
+          const treeId = this.store.currentTreeId();
+          const r = await exportPackedTarp({
+            individuals: new Map(this.store.individuals().filter((i) => shown.has(i.id)).map((i) => [i.id, i])),
+            unions: new Map(this.store.unions().map((u) => [u.id, u])),
+            gen: this.store.generations(),
+            photoUrl: (m) => (treeId ? this.media.getThumbUrl(treeId, m) : Promise.resolve(null)),
+          });
+          return this.packedNote.set(r);
         }
         else if (kind === 'svg') await chartExport.exportTreeSvg(chart!);
         else await chartExport.exportTreeJpg(chart!);
