@@ -72,6 +72,15 @@ export function inWindow(box: Box, win: Box): boolean {
   return box.x < win.x + win.width && box.x + box.width > win.x && box.y < win.y + win.height && box.y + box.height > win.y;
 }
 
+/** Each top-level piece of the drawing (card, connector, ⚭) with its box, its own translate added. Needs layout. */
+function measurePieces(g: SVGGElement): { el: Element; box: Box }[] {
+  return Array.from(g.children).map((el) => {
+    const b = (el as SVGGraphicsElement).getBBox();
+    const m = (el as SVGGraphicsElement).transform?.baseVal.consolidate()?.matrix;
+    return { el, box: { x: b.x + (m?.e ?? 0), y: b.y + (m?.f ?? 0), width: b.width, height: b.height } };
+  });
+}
+
 /** A print-ready copy of the chart layer: no zoom/pan, no ✎ pencils, literal colours. */
 function printableClone(layer: SVGGElement): SVGGElement {
   const clone = layer.cloneNode(true) as SVGGElement;
@@ -127,11 +136,7 @@ export async function exportTreePdf(layer: SVGGElement, pageSize: PageFormat): P
     // Each page gets only the pieces (cards, connectors, ⚭ markers) that show on it: rendering the whole
     // drawing on every page made a 1771-person tree take 100 s and 184 MB. A piece crossing a page edge is on
     // both pages, so the pages still join up. Boxes are measured once, with a card's own translate added.
-    const pieces = Array.from(clone.children).map((el) => {
-      const b = (el as SVGGraphicsElement).getBBox();
-      const m = (el as SVGGraphicsElement).transform?.baseVal.consolidate()?.matrix;
-      return { el, box: { x: b.x + (m?.e ?? 0), y: b.y + (m?.f ?? 0), width: b.width, height: b.height } };
-    });
+    const pieces = measurePieces(clone);
     const page = document.createElementNS(svgNS, 'g');
     host.replaceChildren(page);
 
@@ -203,7 +208,7 @@ async function embedPhotos(root: SVGElement): Promise<void> {
 }
 
 /** A self-contained <svg> of the whole chart on a paper background, plus its extent. */
-async function standaloneSvg(layer: SVGGElement): Promise<{ svg: SVGSVGElement; x: number; y: number; w: number; h: number }> {
+async function standaloneSvg(layer: SVGGElement): Promise<{ svg: SVGSVGElement; x: number; y: number; w: number; h: number; boxes: Box[] }> {
   const clone = printableClone(layer);
   await embedPhotos(clone);
   const svg = document.createElementNS(svgNS, 'svg');
@@ -213,6 +218,7 @@ async function standaloneSvg(layer: SVGGElement): Promise<{ svg: SVGSVGElement; 
   svg.style.left = '-99999px';
   document.body.appendChild(svg); // getBBox needs layout
   const b = clone.getBBox();
+  const boxes = measurePieces(clone).map((p) => p.box);
   svg.remove();
   svg.removeAttribute('style');
   const pad = 16;
@@ -220,7 +226,7 @@ async function standaloneSvg(layer: SVGGElement): Promise<{ svg: SVGSVGElement; 
   const bg = document.createElementNS(svgNS, 'rect');
   for (const [k, v] of Object.entries({ x, y, width: w, height: h, fill: paperColour() })) bg.setAttribute(k, `${v}`);
   svg.insertBefore(bg, clone);
-  return { svg, x, y, w, h };
+  return { svg, x, y, w, h, boxes };
 }
 
 function serialize(svg: SVGSVGElement, x: number, y: number, w: number, h: number, pxW: number, pxH: number): string {
@@ -280,4 +286,161 @@ export async function exportTreeJpg(layer: SVGGElement): Promise<void> {
     }
   }
   throw lastError;
+}
+
+// ── Tarpaulin JPG (6×8 ft) ───────────────────────────────────────────────────
+
+/** A 6×8 ft tarp, in inches. The margin is the hem/grommet strip left blank. */
+export const TARP = { long: 96, short: 72, margin: 0.5 };
+// The smallest card text is 11 tree units ("Gen n"); it must print at least ¼ in
+// tall (18 pt), legible from a couple of metres. Names (14 units) come out larger.
+// ponytail: calibration knobs — raise TARP_MIN_TEXT_IN if a test print reads small, TARP_DPI if it looks soft.
+export const TARP_MIN_TEXT_IN = 0.25;
+const SMALLEST_TEXT_UNITS = 11;
+export const TARP_DPI = 100; // usual for large-format tarp printing (viewed from > 1 m)
+
+export interface TarpPlan {
+  orientation: 'landscape' | 'portrait';
+  cols: number;
+  rows: number;
+  scale: number; // inches per tree unit, ≥ the readability floor
+  winW: number; // tree units per tarp (printable area), horizontally
+  winH: number;
+  offX: number; // tree coordinates of the grid's top-left corner
+  offY: number;
+  /** The grid cells that carry part of the drawing: only these get printed. */
+  tiles: { r: number; c: number }[];
+}
+
+/**
+ * The cheapest print that holds the whole tree with the smallest text at least
+ * TARP_MIN_TEXT_IN tall: fewest tarps that carry any of the drawing (`pieces`;
+ * a grid cell left blank is not printed), then the grid and orientation that
+ * print it largest, i.e. leave the least blank tarp. The tree is scaled up to
+ * fill the chosen grid, never left at the minimum size with an empty strip.
+ */
+export function planTarps(tree: Box, pieces: Box[] = [], minScale = TARP_MIN_TEXT_IN / SMALLEST_TEXT_UNITS): TarpPlan {
+  let best: TarpPlan | null = null;
+  for (const orientation of ['landscape', 'portrait'] as const) {
+    const cw = (orientation === 'landscape' ? TARP.long : TARP.short) - TARP.margin * 2;
+    const ch = (orientation === 'landscape' ? TARP.short : TARP.long) - TARP.margin * 2;
+    // at the floor scale this grid holds the tree, so no answer needs more cols or rows
+    const maxC = Math.max(1, Math.ceil((tree.width * minScale) / cw - 1e-9));
+    const maxR = Math.max(1, Math.ceil((tree.height * minScale) / ch - 1e-9));
+    for (let cols = 1; cols <= maxC; cols++) {
+      for (let rows = 1; rows <= maxR; rows++) {
+        const scale = Math.min((cols * cw) / tree.width, (rows * ch) / tree.height);
+        if (scale < minScale * (1 - 1e-9)) continue;
+        const winW = cw / scale;
+        const winH = ch / scale;
+        // centre the grid over the tree (only the axis the tree doesn't fill has slack)
+        const offX = tree.x - (cols * winW - tree.width) / 2;
+        const offY = tree.y - (rows * winH - tree.height) / 2;
+        const used = new Set<number>();
+        if (!pieces.length) for (let i = 0; i < cols * rows; i++) used.add(i);
+        for (const p of pieces) {
+          // the cells this piece overlaps (touching an edge only does not count, as in inWindow)
+          const c0 = Math.max(0, Math.floor((p.x - offX) / winW));
+          const c1 = Math.min(cols - 1, Math.ceil((p.x + p.width - offX) / winW) - 1);
+          const r0 = Math.max(0, Math.floor((p.y - offY) / winH));
+          const r1 = Math.min(rows - 1, Math.ceil((p.y + p.height - offY) / winH) - 1);
+          for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) used.add(r * cols + c);
+        }
+        const n = used.size;
+        if (!best || n < best.tiles.length || (n === best.tiles.length && scale > best.scale)) {
+          const tiles = [...used].sort((i, j) => i - j).map((i) => ({ r: Math.floor(i / cols), c: i % cols }));
+          best = { orientation, cols, rows, scale, winW, winH, offX, offY, tiles };
+        }
+      }
+    }
+  }
+  return best!;
+}
+
+/** Mark a canvas JPEG as `dpi` (JFIF density) so print software opens it at 6×8 ft, not at 72 dpi. */
+export function setJpegDpi(jpeg: Uint8Array, dpi: number): Uint8Array {
+  // SOI, APP0 marker, length, "JFIF\0", version, then units(1) Xdensity(2) Ydensity(2)
+  if (jpeg[2] === 0xff && jpeg[3] === 0xe0 && String.fromCharCode(...jpeg.subarray(6, 10)) === 'JFIF') {
+    jpeg[13] = 1; // dots per inch
+    jpeg[14] = jpeg[16] = dpi >> 8;
+    jpeg[15] = jpeg[17] = dpi & 0xff;
+  }
+  return jpeg;
+}
+
+/** One tarp sheet: the tree window drawn into the printable area, paper-coloured hem around it. */
+async function rasterizeSheet(svg: SVGSVGElement, win: Box, dpi: number, sheetW: number, sheetH: number, label: string): Promise<Blob> {
+  const m = Math.round(TARP.margin * dpi);
+  const W = Math.round(sheetW * dpi);
+  const H = Math.round(sheetH * dpi);
+  const url = URL.createObjectURL(new Blob([serialize(svg, win.x, win.y, win.width, win.height, W - 2 * m, H - 2 * m)], { type: 'image/svg+xml' }));
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas unavailable');
+    ctx.fillStyle = paperColour();
+    ctx.fillRect(0, 0, W, H);
+    if (ctx.getImageData(0, 0, 1, 1).data[3] !== 255) throw new Error('canvas too large');
+    ctx.drawImage(img, m, m, W - 2 * m, H - 2 * m);
+    if (label) {
+      // in the hem: where this sheet hangs
+      ctx.fillStyle = '#888';
+      ctx.font = `${Math.round(m * 0.45)}px sans-serif`;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, m, m / 2);
+    }
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    if (!blob) throw new Error('canvas too large');
+    return new Blob([setJpegDpi(new Uint8Array(await blob.arrayBuffer()), dpi) as BlobPart], { type: 'image/jpeg' });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Export the chart for printing on 6×8 ft tarpaulins as JPG at actual size:
+ * one family-tree-tarp-6x8ft.jpg when one tarp holds it readably, else a .zip of
+ * one JPG per tarp (named by row and column) that hang edge to edge.
+ * Returns the number of tarps.
+ */
+export async function exportTreeTarp(layer: SVGGElement): Promise<number> {
+  const { svg, x, y, w, h, boxes } = await standaloneSvg(layer);
+  if (!w || !h) return 0;
+  const plan = planTarps({ x, y, width: w, height: h }, boxes);
+  const [sheetW, sheetH] = plan.orientation === 'landscape' ? [TARP.long, TARP.short] : [TARP.short, TARP.long];
+  const n = plan.tiles.length;
+  const pad = (k: number, of: number) => `${k}`.padStart(`${of}`.length, '0');
+  const sheets: { name: string; blob: Blob }[] = [];
+  for (const [i, { r, c }] of plan.tiles.entries()) {
+    const win = { x: plan.offX + c * plan.winW, y: plan.offY + r * plan.winH, width: plan.winW, height: plan.winH };
+    const label = n > 1 ? `Tarp ${i + 1} of ${n} · row ${r + 1} of ${plan.rows}, column ${c + 1} of ${plan.cols}` : '';
+    let blob: Blob | null = null;
+    let lastError: unknown;
+    // full DPI where the browser allows that canvas, else as much as it allows
+    for (const lim of RASTER_LIMITS) {
+      const dpi = Math.floor(Math.min(TARP_DPI, lim.side / TARP.long, Math.sqrt(lim.area / (TARP.long * TARP.short))));
+      try {
+        blob = await rasterizeSheet(svg, win, dpi, sheetW, sheetH, label);
+        break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (!blob) throw lastError;
+    sheets.push({ name: `family-tree-tarp-6x8ft-row${pad(r + 1, plan.rows)}-col${pad(c + 1, plan.cols)}.jpg`, blob });
+  }
+  if (n === 1) {
+    save(sheets[0].blob, 'family-tree-tarp-6x8ft.jpg');
+  } else {
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip();
+    for (const s of sheets) zip.file(s.name, s.blob); // JPEG is already compressed
+    save(await zip.generateAsync({ type: 'blob' }), `family-tree-tarp-6x8ft-${n}-tarps.zip`);
+  }
+  return n;
 }

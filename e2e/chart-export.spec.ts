@@ -102,3 +102,20 @@ test('chart exports as a self-contained SVG and a high-resolution JPG', async ({
   expect([...jpg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
   expect(jpegSize(jpg).w).toBeGreaterThanOrEqual(svgW * 3 - 3); // 3x: small labels stay legible
 });
+
+test('tarpaulin export is a JPG at actual 6×8 ft size (100 dpi)', async ({ page }) => {
+  await page.goto('/');
+  await page.setInputFiles('input[aria-label="Import a GEDCOM file"]', SMALL_GED);
+  await expect(page.locator('.list-row').first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('tab', { name: 'Tree' }).click();
+  await expect(page.locator('.tree-svg .card-node').first()).toBeVisible({ timeout: 30_000 });
+
+  const download = await exportChart(page, /^Tarpaulin/);
+  // a small tree fits one tarp
+  expect(download.suggestedFilename()).toBe('family-tree-tarp-6x8ft.jpg');
+  const jpg = await bytes(download);
+  const { w, h } = jpegSize(jpg);
+  expect([w, h].sort((a, b) => a - b)).toEqual([7200, 9600]); // 72 × 96 in at 100 dpi
+  expect(jpg[13]).toBe(1); // JFIF density in dots per inch…
+  expect(jpg.readUInt16BE(14)).toBe(100); // …of 100, so print software opens it at 6×8 ft
+});

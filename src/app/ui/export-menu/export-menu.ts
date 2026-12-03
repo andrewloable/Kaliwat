@@ -3,8 +3,8 @@ import { ExportService } from '../../export/export.service';
 import { MediaService } from '../../media/media.service';
 import type { PageFormat } from '../../export/chart-export';
 
-type Kind = 'file' | 'pdf' | 'svg' | 'jpg';
-const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', svg: 'SVG', jpg: 'JPG' };
+type Kind = 'file' | 'pdf' | 'tarp' | 'svg' | 'jpg';
+const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', tarp: 'tarpaulin JPG', svg: 'SVG', jpg: 'JPG' };
 
 /**
  * Drop-down under the top bar's Export button: the GEDCOM file, plus the tree
@@ -40,6 +40,10 @@ const LABEL: Record<Kind, string> = { file: 'file', pdf: 'PDF', svg: 'SVG', jpg:
             <option value="tabloid">Tabloid</option>
           </select>
         </div>
+        <button type="button" class="item" [disabled]="!chartReady()" (click)="run('tarp')">
+          <span class="title">Tarpaulin 6×8 ft</span>
+          <span class="hint">JPG at actual size; several tarps (zip) if one won't stay readable</span>
+        </button>
         <button type="button" class="item" [disabled]="!chartReady()" (click)="run('svg')">
           <span class="title">SVG image</span>
           <span class="hint">vector, sharp at any zoom</span>
@@ -140,6 +144,7 @@ export class ExportMenuComponent {
       } else {
         const chartExport = await import('../../export/chart-export'); // lazy: only when used
         if (kind === 'pdf') await chartExport.exportTreePdf(chart!, this.pdfSize());
+        else if (kind === 'tarp') await chartExport.exportTreeTarp(chart!);
         else if (kind === 'svg') await chartExport.exportTreeSvg(chart!);
         else await chartExport.exportTreeJpg(chart!);
       }
