@@ -25,7 +25,7 @@ test('everyone is drawn, whoever is selected', async ({ page }) => {
   await other.dispatchEvent('click'); // it may sit outside the viewport; the click handler is what matters
   await expect(page.locator('.card-node.focus-node')).toHaveAttribute('aria-label', name!);
   await expect(cards).toHaveCount(1771);
-  await expect(page.locator('.focus-name-bar strong')).toHaveText(name!);
+  await expect(page.locator('.focus-name-bar strong')).toHaveText(name!.split(',')[0]); // the label goes on with the card's marks: ", deceased"
 
   // One person's line draws only their ancestors and descendants; Everyone brings the rest back.
   await page.getByRole('button', { name: "One person's line" }).click();

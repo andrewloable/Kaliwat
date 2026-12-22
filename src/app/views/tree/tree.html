@@ -82,7 +82,10 @@
           <g class="card-node" [class.focus-node]="node.isFocus" [attr.data-photo]="node.person.mediaIds.length ? '' : null"
              [attr.transform]="'translate(' + node.x + ',' + node.y + ')'"
              role="button" tabindex="0"
-             [attr.aria-label]="displayName(node.person)"
+             [class.same-person]="repeated().has(node.person.id) && hoverPersonId() === node.person.id"
+             (mouseenter)="hoverPersonId.set(node.person.id)" (mouseleave)="hoverPersonId.set(null)"
+             (focus)="hoverPersonId.set(node.person.id)" (blur)="hoverPersonId.set(null)"
+             [attr.aria-label]="cardLabel(node.person)"
              (click)="onCardChosen(node.person.id)"
              (keydown.enter)="onCardChosen(node.person.id)"
              (keydown.space)="onCardChosen(node.person.id)">
@@ -90,6 +93,10 @@
               fill="var(--card)"
               [attr.stroke]="node.isFocus ? 'var(--accent)' : 'var(--line)'"
               [attr.stroke-width]="node.isFocus ? 2 : 1"/>
+            @if (deceased(node.person)) {
+              <!-- A mourning band across the top-left corner; it starts where the card's 8px rounded corner ends. -->
+              <g class="deceased-band"><title>Deceased</title><polygon points="0,8 8,0 18,0 0,18" fill="var(--ink)"/></g>
+            }
             @let pPhoto = media.avatar(store.currentTreeId(), node.person.mediaIds[0])();
             @if (pPhoto) {
               <clipPath [attr.id]="'av-' + node.id"><circle cx="33" cy="43" r="21"/></clipPath>
@@ -100,6 +107,32 @@
               <text x="33" y="43" text-anchor="middle" dominant-baseline="central"
                 font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,serif"
                 font-size="13" fill="var(--ink-soft)">{{initials(node.person)}}</text>
+            }
+            @if (repeated().get(node.person.id); as mark) {
+              <!-- On another card too: a number on the card's top left, the same on every card of this person. -->
+              <g class="repeat-badge" transform="translate(6,6)">
+                <title>Same person as the other card marked {{ mark }}</title>
+                <circle cx="9" cy="9" r="9" fill="var(--accent)" stroke="var(--card)" stroke-width="1.5"/>
+                <text x="9" y="9" text-anchor="middle" dominant-baseline="central" aria-hidden="true"
+                  font-family="'Avenir Next','Segoe UI',Helvetica,Arial,sans-serif" font-size="11" font-weight="700" fill="#fff">{{ mark }}</text>
+              </g>
+            }
+            @if (isAdopted(node.person)) {
+              <!-- A heart on the picture's lower left. -->
+              <g class="adopted-badge" transform="translate(6,52)">
+                <title>Adopted</title>
+                <circle cx="9" cy="9" r="9" fill="var(--accent)" stroke="var(--card)" stroke-width="1.5"/>
+                <path d="M9 13.5s-4.2-2.5-4.2-5.2A2.2 2.2 0 0 1 9 7a2.2 2.2 0 0 1 4.2 1.3c0 2.7-4.2 5.2-4.2 5.2z" fill="#fff"/>
+              </g>
+            }
+            @if (isDnaTested(node.person)) {
+              <!-- A double helix on the picture's lower right. -->
+              <g class="dna-badge" transform="translate(42,52)">
+                <title>DNA tested</title>
+                <circle cx="9" cy="9" r="9" fill="var(--accent)" stroke="var(--card)" stroke-width="1.5"/>
+                <path d="M6 4c0 3 6 4 6 5s-6 2-6 5M12 4c0 3-6 4-6 5s6 2 6 5M7 6h4M7 12h4" fill="none"
+                  stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>
+              </g>
             }
             @let pLines = nameLines(node.person);
             <text [attr.y]="pLines.length > 1 ? 23 : 33"

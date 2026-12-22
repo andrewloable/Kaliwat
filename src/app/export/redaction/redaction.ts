@@ -45,7 +45,7 @@ function extractYear(dateStr: string | undefined): number | null {
   return m ? parseInt(m[1], 10) : null;
 }
 
-function isProvenDeceased(indi: Individual, opts: Required<RedactionOptions>): boolean {
+export function isProvenDeceased(indi: Individual, opts: { referenceYear: number; thresholdYears: number }): boolean {
   // Has explicit death or burial event
   if (indi.events.some(ev => ev.type === 'DEAT' || ev.type === 'BURI')) return true;
 

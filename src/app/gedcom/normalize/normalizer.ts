@@ -43,7 +43,7 @@ const EVENT_TAGS = new Set(['BIRT', 'DEAT', 'BURI', 'CREM', 'BAPM', 'CHR', 'CHRA
 // Records whose own value is meaningful text (not the usual "Y" flag)
 const DESCRIBED_TAGS = new Set(['OCCU', 'EDUC', 'RESI', 'EVEN']);
 
-function parseName(node: GedcomNode): PersonName {
+export function parseName(node: GedcomNode): PersonName {
   const raw = node.value ?? '';
   const match = raw.match(/^([^/]*)\/?([^/]*)\/?(.*)$/);
   return {
@@ -56,24 +56,63 @@ function parseName(node: GedcomNode): PersonName {
   };
 }
 
+/** The text of a file's shared notes by xref: NOTE records in 5.5.1, SNOTE in version 7. */
+export function sharedNotes(records: GedcomNode[]): Map<string, string> {
+  return new Map(records.flatMap((r) => ((r.tag === 'NOTE' || r.tag === 'SNOTE') && r.xref ? [[r.xref, r.value ?? ''] as const] : [])));
+}
+
+/** A person's notes, in the order of their record; a shared one gives its text ('' when the file does not have it). */
+export function recordNotes(node: GedcomNode, shared: Map<string, string>): string[] {
+  return childNodes(node, 'NOTE').map((n) => n.value ?? shared.get(n.pointer ?? '') ?? '');
+}
+
 /** A person's names, sex, events and notes, read from their INDI record. */
 export function individualFacts(
   node: GedcomNode,
-  snoteText: Map<string, string> = new Map(),
+  shared: Map<string, string> = new Map(),
 ): Pick<Individual, 'names' | 'sex' | 'events' | 'notes'> {
   const names = childNodes(node, 'NAME').map(parseName);
   if (names.length === 0) names.push({ full: '' });
   const sex = childValue(node, 'SEX') ?? 'U';
   const events = node.children.filter((c) => EVENT_TAGS.has(c.tag)).map(parseEvent);
-  const notes = childNodes(node, 'NOTE').map((n) =>
-    n.value ?? (n.pointer ? (snoteText.get(n.pointer) ?? '') : ''),
-  );
-  return { names, sex, events, notes };
+  return { names, sex, events, notes: recordNotes(node, shared) };
 }
 
 /** A family's events, read from its FAM record. */
 export function unionEvents(node: GedcomNode): GedcomEvent[] {
   return node.children.filter((c) => c.tag === 'MARR' || c.tag === 'DIV' || EVENT_TAGS.has(c.tag)).map(parseEvent);
+}
+
+/** What a child's FAMC line says about the link. */
+function famcDetails(famc: GedcomNode): Omit<ChildLink, 'childId'> {
+  return {
+    pedi: childValue(famc, 'PEDI'),
+    status: childValue(famc, 'STAT'),
+    citations: childNodes(famc, 'SOUR').map((s) => s.pointer ?? s.value ?? ''),
+    notes: childNodes(famc, 'NOTE').map((n) => n.pointer ?? n.value ?? ''),
+  };
+}
+
+export interface OneSidedLink { child: Individual; union: Union; famc: GedcomNode }
+
+/** Links only the child's record has: a FAMC to a family whose record has no CHIL for them (MyHeritage writes adopted children so). */
+export function oneSidedLinks(individuals: Iterable<Individual>, unions: Iterable<Union>): OneSidedLink[] {
+  const byXref = new Map([...unions].map((u) => [u.sourceXref, u]));
+  return [...individuals].flatMap((child) => (child.rawRef ? childNodes(child.rawRef, 'FAMC') : []).flatMap((famc) => {
+    const union = famc.pointer ? byXref.get(famc.pointer) : undefined;
+    const known = !union?.rawRef || union.spouseIds.includes(child.id) || union.childLinks.some((c) => c.childId === child.id)
+      || childNodes(union.rawRef, 'CHIL').some((c) => c.pointer === child.sourceXref);
+    return known ? [] : [{ child, union, famc }];
+  }));
+}
+
+/** Makes each a child of the family. The CHIL line marks the link as known, so a child who is removed later stays removed. */
+export function addLinks(links: OneSidedLink[]): void {
+  for (const { child, union, famc } of links) {
+    if (union.childLinks.some((c) => c.childId === child.id)) continue; // the same FAMC twice
+    union.childLinks.push({ childId: child.id, ...famcDetails(famc) });
+    union.rawRef!.children.push({ level: 1, tag: 'CHIL', pointer: child.sourceXref, children: [] });
+  }
 }
 
 function crypto_uuid(): UUID {
@@ -104,11 +143,7 @@ export function normalizeAst(ast: GedcomNode[]): NormalizeResult {
     }
   }
 
-  // v7 SNOTE text lookup (xref → text value)
-  const snoteText = new Map<string, string>();
-  for (const node of snoteNodes) {
-    if (node.xref) snoteText.set(node.xref, node.value ?? '');
-  }
+  const shared = sharedNotes(ast);
 
   // Resolve a pointer, reporting orphans
   const resolve = (xref: string | undefined): UUID | undefined => {
@@ -160,7 +195,7 @@ export function normalizeAst(ast: GedcomNode[]): NormalizeResult {
   for (const node of indiNodes) {
     if (!node.xref) continue;
     const id = pt.getUuid(node.xref)!;
-    const { names, sex, events, notes } = individualFacts(node, snoteText);
+    const { names, sex, events, notes } = individualFacts(node, shared);
     const mediaIds = childNodes(node, 'OBJE')
       .map(objeId)
       .filter((id): id is UUID => id !== undefined);
@@ -184,9 +219,11 @@ export function normalizeAst(ast: GedcomNode[]): NormalizeResult {
 
     const spouseIds: UUID[] = [];
     for (const tag of ['HUSB', 'WIFE']) {
-      const ref = childNodes(node, tag)[0]?.pointer;
-      const spouseId = resolve(ref);
-      if (spouseId) spouseIds.push(spouseId);
+      // Every line: two partners of one sex, or of unknown sex, are two lines of the same tag.
+      for (const c of childNodes(node, tag)) {
+        const spouseId = resolve(c.pointer);
+        if (spouseId && !spouseIds.includes(spouseId)) spouseIds.push(spouseId);
+      }
     }
 
     const childLinks: ChildLink[] = childNodes(node, 'CHIL')
@@ -217,14 +254,10 @@ export function normalizeAst(ast: GedcomNode[]): NormalizeResult {
       const famcNode = indi.rawRef?.children.find(
         (c) => c.tag === 'FAMC' && c.pointer === node.xref,
       );
-      if (famcNode) {
-        childLink.pedi = childValue(famcNode, 'PEDI');
-        childLink.status = childValue(famcNode, 'STAT');
-        childLink.citations = childNodes(famcNode, 'SOUR').map((s) => s.pointer ?? s.value ?? '');
-        childLink.notes = childNodes(famcNode, 'NOTE').map((n) => n.value ?? '');
-      }
+      if (famcNode) Object.assign(childLink, famcDetails(famcNode));
     }
   }
+  addLinks(oneSidedLinks(individuals.values(), unions.values()));
 
   const headNode = ast.find((n) => n.tag === 'HEAD');
   const meta: TreeMeta = {

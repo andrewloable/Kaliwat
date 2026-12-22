@@ -180,6 +180,12 @@
 .card-node {
   cursor: pointer;
 
+  // the other card of the person pointed at ("One person's line", cousins who married)
+  &.same-person > rect {
+    stroke: var(--accent);
+    stroke-width: 3;
+  }
+
   &:focus-visible {
     outline: none;
 

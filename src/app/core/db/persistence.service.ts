@@ -2,6 +2,8 @@ import { Injectable, signal, OnDestroy } from '@angular/core';
 import Dexie from 'dexie';
 import { db, KaliwatDb } from './kaliwat-db';
 import { GedcomNode, Individual, Union, MediaObject } from '../model/types';
+import { catchUpRecord } from '../edit/person-record';
+import { sharedNotes } from '../../gedcom/normalize/normalizer';
 
 const DEBOUNCE_MS = 300;
 const BROADCAST_CHANNEL = 'kaliwat';
@@ -91,7 +93,13 @@ export class PersistenceService implements OnDestroy {
       [treeId, Dexie.minKey],
       [treeId, Dexie.maxKey],
     ).toArray();
-    return rows.map((r) => r.data);
+    const people = rows.map((r) => r.data);
+    // The other records are read only when somebody has a shared note, whose text is in there.
+    const shares = people.some((p) => p.rawRef?.children.some((c) => c.tag === 'NOTE' && c.pointer));
+    const records = shares ? await this.loadRawAst(treeId) : [];
+    const shared = sharedNotes(records), shownThen = sharedNotes(records.filter((r) => r.tag === 'SNOTE'));
+    for (const p of people) catchUpRecord(p, shared, shownThen);
+    return people;
   }
 
   async saveUnions(treeId: string, unions: Union[]): Promise<void> {

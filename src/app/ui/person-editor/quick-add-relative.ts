@@ -1,12 +1,30 @@
 import { Component, ElementRef, OnDestroy, afterNextRender, computed, inject, input, output, signal, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TreeStore } from '../../core/tree-store/tree.store';
+import type { Individual } from '../../core/model/types';
+import { fold, matchesTerms } from '../../core/search/search-util';
 import { EditService, validateFact } from '../../core/edit/edit.service';
 import { RelativeKind, relativeDefaults } from '../../core/edit/relative-defaults';
 import { PhotoCropComponent } from '../photo-crop/photo-crop';
 import { MAX_MEDIA_BYTES } from '../../gedcom/gedzip/gedzip';
 
 type Sex = 'M' | 'F' | 'U';
+
+function lifespan(indi: Individual): string {
+  const y = (t: string) => indi.events.find((e) => e.type === t)?.date?.match(/\d{4}/)?.[0];
+  const b = y('BIRT');
+  const d = y('DEAT');
+  return b || d ? `${b ?? '?'}–${d ?? ''}`.replace(/–$/, '') : '';
+}
+
+/** The first 30 people whose name matches `query`, without `exceptId`: the choices of the "pick a person" lists. */
+export function peopleMatching(people: Individual[], query: string, exceptId: string): { id: string; name: string; years: string }[] {
+  const q = fold(query.trim());
+  return people
+    .filter((i) => i.id !== exceptId && matchesTerms(fold(i.names[0]?.full ?? ''), q))
+    .slice(0, 30)
+    .map((i) => ({ id: i.id, name: i.names[0]?.full || '(no name)', years: lifespan(i) }));
+}
 
 /**
  * Add a parent, spouse, sibling or child in one small form: names, sex, Facebook, photo.
@@ -19,6 +37,20 @@ type Sex = 'M' | 'F' | 'U';
   template: `
     <h2 class="panel-title">Add {{ kind() }} of {{ anchorName() }}</h2>
     <form class="qa-form" (ngSubmit)="save(false)">
+      @if (kind() !== 'sibling') {
+        <fieldset class="sex mode">
+          <legend>Who</legend>
+          <label class="sex-opt">
+            <input type="radio" name="mode" value="new" [checked]="mode() === 'new'" (change)="mode.set('new')" />
+            <span>New person</span>
+          </label>
+          <label class="sex-opt">
+            <input type="radio" name="mode" value="existing" [checked]="mode() === 'existing'" (change)="mode.set('existing')" />
+            <span>Already in the tree</span>
+          </label>
+        </fieldset>
+      }
+      @if (mode() === 'new') {
       <div class="photo-row">
         @if (photoUrl(); as url) {
           <img class="photo-thumb" [src]="url" alt="Chosen photo" />
@@ -35,6 +67,7 @@ type Sex = 'M' | 'F' | 'U';
           }
         </div>
       </div>
+      }
 
       @if (families().length > 1) {
         <label>
@@ -48,6 +81,7 @@ type Sex = 'M' | 'F' | 'U';
         </label>
       }
 
+      @if (mode() === 'new') {
       <div class="field-row">
         <label>
           Given name
@@ -77,6 +111,28 @@ type Sex = 'M' | 'F' | 'U';
         <input class="field-input" name="facebook" type="url" inputmode="url" autocomplete="off"
           placeholder="facebook.com/name" [value]="facebook()" (input)="facebook.set(fb.value)" #fb />
       </label>
+      } @else {
+        <div class="connect-picker">
+          <input #cq class="field-input" type="search" autocomplete="off" name="existingQuery"
+            [value]="existingQuery()" (input)="existingQuery.set(cq.value)"
+            [attr.aria-label]="'Search someone to add as ' + kind()" [attr.placeholder]="'Search someone to add as ' + kind() + '…'" />
+          <ul class="connect-results">
+            @for (c of candidates(); track c.id) {
+              <li>
+                <button type="button" class="connect-item" (click)="connectTo(c.id)">
+                  <span class="ci-name">{{ c.name }}</span>
+                  <span class="ci-years">{{ c.years }}</span>
+                </button>
+              </li>
+            } @empty {
+              <li class="ci-empty">No matching people</li>
+            }
+          </ul>
+          @if (kind() === 'child') {
+            <p class="hint">Someone who already has parents in the tree is moved out of that family.</p>
+          }
+        </div>
+      }
 
       @if (error()) {
         <p class="edit-error" role="alert">{{ error() }}</p>
@@ -86,8 +142,10 @@ type Sex = 'M' | 'F' | 'U';
       }
       <div class="panel-actions">
         <button class="cancel-btn" type="button" (click)="cancelled.emit()">Cancel</button>
-        <button class="cancel-btn" type="button" [disabled]="busy()" (click)="save(true)">Save &amp; add another</button>
-        <button class="save-btn" type="submit" [disabled]="busy()">Save</button>
+        @if (mode() === 'new') {
+          <button class="cancel-btn" type="button" [disabled]="busy()" (click)="save(true)">Save &amp; add another</button>
+          <button class="save-btn" type="submit" [disabled]="busy()">Save</button>
+        }
       </div>
     </form>
     @if (cropFile(); as f) {
@@ -114,6 +172,18 @@ type Sex = 'M' | 'F' | 'U';
       font-size: 0.9375rem; color: var(--ink); cursor: pointer;
       &:has(input:checked) { border-color: var(--accent); color: var(--accent); }
     }
+    .connect-picker { display: flex; flex-direction: column; gap: 0.5rem; }
+    .connect-results {
+      list-style: none; margin: 0; padding: 0; max-height: 14rem; overflow-y: auto;
+      border: 1px solid var(--line); border-radius: 7px; background: var(--paper-2);
+    }
+    .connect-item {
+      display: flex; width: 100%; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.7rem;
+      min-height: 44px; align-items: center; background: none; border: none; cursor: pointer; text-align: left;
+    }
+    .ci-name { font-family: var(--font-serif); font-size: 0.95rem; color: var(--ink); }
+    .ci-years { font-size: 0.8125rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+    .ci-empty { padding: 0.6rem 0.7rem; font-size: 0.875rem; color: var(--ink-soft); font-style: italic; }
     .hint { margin: 0; font-size: 0.8125rem; color: var(--ink-soft); }
     .edit-error { font-size: 0.875rem; color: #c0392b; margin: 0; }
     .rel-btn {
@@ -167,6 +237,10 @@ export class QuickAddRelativeComponent implements OnDestroy {
   surnameTouched = false;
   readonly sex = signal<Sex>('U');
   readonly unionId = signal('');
+  /** 'existing': pick someone already in the tree (cousins who married) instead of making a new person. */
+  readonly mode = signal<'new' | 'existing'>('new');
+  readonly existingQuery = signal('');
+  readonly candidates = computed(() => peopleMatching(this.store.individuals(), this.existingQuery(), this.anchorId()));
   readonly error = signal<string | null>(null);
   readonly status = signal<string | null>(null);
   readonly busy = signal(false);
@@ -241,8 +315,24 @@ export class QuickAddRelativeComponent implements OnDestroy {
     this.photoUrl.set(this.url);
   }
 
+  /** Link the person picked from the list; a refusal (already linked, a cycle) is shown and the form stays open. */
+  connectTo(otherId: string): void {
+    if (this.families().length > 1 && !this.unionId()) { this.error.set('Choose the other parent.'); return; }
+    const anchor = this.anchorId();
+    const k = this.kind();
+    const err =
+      k === 'parent' ? this.editService.attachParent(anchor, otherId)
+      : k === 'spouse' ? this.editService.linkSpouses(anchor, otherId)
+      : k === 'child' ? this.editService.addParentChild(anchor, otherId, true, this.chosenUnion())
+      : null;
+    if (err) { this.error.set(err.message); return; }
+    this.error.set(null);
+    this.done.emit();
+  }
+
   async save(another: boolean): Promise<void> {
-    if (this.busy()) return;
+    // In "Already in the tree" Enter in the search box submits the form: never make a new person then.
+    if (this.busy() || this.mode() === 'existing') return;
     const given = this.givenName().trim();
     const surname = this.surname().trim();
     const fb = this.facebook().trim();

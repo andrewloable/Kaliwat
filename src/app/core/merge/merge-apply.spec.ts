@@ -76,6 +76,48 @@ describe('applyMerge on the merge fixtures', () => {
     expect(titled('Parish records')).toHaveLength(1);
   });
 
+  it('a shared note on a new child link follows its note when the xref was reused', () => {
+    const file = (given: string, note: string) => fromText(['0 HEAD', '1 CHAR UTF-8',
+      `0 @I1@ INDI`, `1 NAME ${given} /Lim/`, '1 FAMC @F1@', '2 NOTE @N1@', `0 @I2@ INDI`, `1 NAME ${given}s father /Lim/`, '1 SEX M', '1 FAMS @F1@',
+      '0 @F1@ FAM', '1 HUSB @I2@', '1 CHIL @I1@', `0 @N1@ NOTE ${note}`, '0 TRLR'].join('\n'));
+    const [cur, inc] = [file('Ana', 'About Ana'), file('Berto', 'About Berto')];
+
+    const merged = applyMerge(cur, inc, planMerge(cur, inc), new Map());
+
+    const berto = person(merged.individuals, 'Berto Lim');
+    const link = merged.unions.flatMap((u) => u.childLinks).find((l) => l.childId === berto.id)!;
+    expect(link.notes).toHaveLength(1);
+    expect(merged.records.find((r) => r.xref === link.notes[0])?.value).toBe('About Berto');
+  });
+
+  it('a shared note is still shown after a merge changes or adds the person', () => {
+    const file = (...people: [string, string][]) => fromText(['0 HEAD', '1 CHAR UTF-8',
+      ...people.flatMap(([name, more], i) => [`0 @I${i + 1}@ INDI`, `1 NAME ${name} /Lim/`, '1 BIRT', '2 DATE 1950', '1 NOTE @N1@', ...(more ? [more] : [])]),
+      '0 @N1@ NOTE Shared text', '0 TRLR'].join('\n'));
+    const [cur, inc] = [file(['Ana', '']), file(['Ana', '1 OCCU Farmer'], ['Berto', ''])];
+
+    const merged = applyMerge(cur, inc, planMerge(cur, inc), new Map());
+
+    expect(person(merged.individuals, 'Ana Lim').events.some((e) => e.type === 'OCCU')).toBe(true);
+    for (const name of ['Ana Lim', 'Berto Lim']) expect(person(merged.individuals, name).notes, name).toEqual(['Shared text']);
+  });
+
+  it('a new child of a family already in the tree brings the lines under their CHIL', () => {
+    const file = (...kids: string[]) => fromText(['0 HEAD', '1 CHAR UTF-8',
+      '0 @I1@ INDI', '1 NAME Ben /Lim/', '1 SEX M', '1 FAMS @F1@', '0 @I2@ INDI', '1 NAME Mia /Lim/', '1 SEX F', '1 FAMS @F1@',
+      ...kids.flatMap((k, i) => [`0 @I${i + 3}@ INDI`, `1 NAME ${k} /Lim/`, '1 FAMC @F1@']),
+      '0 @F1@ FAM', '1 HUSB @I1@', '1 WIFE @I2@', ...kids.flatMap((k, i) => [`1 CHIL @I${i + 3}@`, `2 _FREL ${k}s`]), '0 TRLR'].join('\n'));
+    const [cur, inc] = [file('Ana'), file('Ana', 'Berto')];
+
+    const merged = applyMerge(cur, inc, planMerge(cur, inc), new Map());
+
+    const family = merged.unions[0];
+    expect(family.childLinks).toHaveLength(2);
+    expect(family.rawRef!.children.filter((c) => c.tag === 'CHIL').map((c) => [c.pointer, c.children[0].value]))
+      .toEqual([[person(merged.individuals, 'Ana Lim').sourceXref, 'Anas'], [person(merged.individuals, 'Berto Lim').sourceXref, 'Bertos']]);
+    expect(cur.unions[0].rawRef!.children.filter((c) => c.tag === 'CHIL')).toHaveLength(1);
+  });
+
   it('new child link and new family', () => {
     const rosa = person(a.individuals, 'Rosa Santos'), ramon = person(a.individuals, 'Ramon Uy');
     expect(a.unions.find((u) => u.sourceXref === '@F1@')!.childLinks.map((l) => l.childId)).toContain(rosa.id);

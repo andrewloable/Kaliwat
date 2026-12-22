@@ -106,8 +106,8 @@ test('Save & add another keeps the form open', async ({ page }) => {
   await save(page).click();
   await expect(page.locator('input[name="facebook"]')).toBeVisible();
   await expandAll(page);
-  await expect(panel(page).getByText('A1 Reyes')).toBeVisible();
-  await expect(panel(page).getByText('A2 Reyes')).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: 'Remove as parent of A1 Reyes' })).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: 'Remove as parent of A2 Reyes' })).toBeVisible();
 });
 
 test('the other parent is required with two spouses', async ({ page }) => {

@@ -62,9 +62,42 @@ function ancestorDatum(
   return { id, person, children: parents.length ? parents : undefined };
 }
 
+/** Everyone who descends from `focusId` by birth or adoption: they get a card of their own in the descendant tree. */
+function bloodDescendants(focusId: UUID, individuals: Map<UUID, Individual>, unions: Map<UUID, Union>): Set<UUID> {
+  const out = new Set<UUID>();
+  const queue = [focusId];
+  while (queue.length) {
+    const id = queue.shift()!;
+    for (const ur of individuals.get(id)?.unions ?? []) {
+      for (const c of unions.get(ur.unionId)?.childLinks ?? []) {
+        if (!out.has(c.childId) && c.childId !== focusId) { out.add(c.childId); queue.push(c.childId); }
+      }
+    }
+  }
+  return out;
+}
+
+/** A family's partners who have a partner in more than one family (several wives or husbands). */
+function partnerCount(p: Individual | undefined, unions: Map<UUID, Union>): number {
+  return (p?.unions ?? []).filter(ur => (unions.get(ur.unionId)?.spouseIds.length ?? 0) > 1).length;
+}
+
+/**
+ * When both partners of a family have a card of their own (cousins who married), the one whose branch
+ * shows the children: the father; the mother when the father has several wives and she has one husband (when both
+ * have several partners, the father's side). The father is the male partner, else the one not recorded as female,
+ * else the first partner of the family.
+ */
+function childrenSide(u: Union, individuals: Map<UUID, Individual>, unions: Map<UUID, Union>): UUID {
+  const spouses = u.spouseIds.map(id => individuals.get(id));
+  const father = spouses.find(p => p?.sex === 'M') ?? spouses.find(p => p?.sex !== 'F') ?? spouses[0];
+  const mother = spouses.find(p => p !== father);
+  return partnerCount(father, unions) > 1 && partnerCount(mother, unions) <= 1 ? mother!.id : father!.id;
+}
+
 function descendantDatum(
   id: UUID, individuals: Map<UUID, Individual>, unions: Map<UUID, Union>,
-  depth: number, seen = new Set<UUID>(), withSpouses = false,
+  depth: number, seen = new Set<UUID>(), withSpouses = false, blood = new Set<UUID>(),
 ): Datum | null {
   if (seen.has(id)) return null;
   seen.add(id);
@@ -76,10 +109,12 @@ function descendantDatum(
     const families = person.unions.flatMap(ur => {
       const u = unions.get(ur.unionId);
       if (!u) return [];
-      const kids = u.childLinks
-        .map(c => descendantDatum(c.childId, individuals, unions, depth - 1, seen, true))
-        .filter((x): x is Datum => x !== null);
       const partner = individuals.get(u.spouseIds.find(sid => sid !== id) ?? '');
+      // Both partners have their own card in this tree: the children go to one side only.
+      const elsewhere = !!partner && blood.has(partner.id) && childrenSide(u, individuals, unions) !== id;
+      const kids = elsewhere ? [] : u.childLinks
+        .map(c => descendantDatum(c.childId, individuals, unions, depth - 1, seen, true, blood))
+        .filter((x): x is Datum => x !== null);
       if (!partner && !kids.length) return [];
       return [{
         id: `${u.id}-${partner?.id ?? 'none'}`, person: partner, spouse: !!partner,
@@ -96,6 +131,18 @@ function descendantDatum(
     .map(cid => descendantDatum(cid, individuals, unions, depth - 1, seen))
     .filter((x): x is Datum => x !== null);
   return { id, person, children: children.length ? children : undefined };
+}
+
+/**
+ * People drawn on more than one card (cousins who married show up in both branches), each with a number 1, 2, ...
+ * in drawing order; every card of that person shows the same number, so the reader can pair the cards up.
+ */
+export function repeatedPersonMarks(nodes: LayoutNode[]): Map<UUID, number> {
+  const count = new Map<UUID, number>();
+  for (const n of nodes) count.set(n.person.id, (count.get(n.person.id) ?? 0) + 1);
+  const marks = new Map<UUID, number>();
+  for (const n of nodes) if (count.get(n.person.id)! > 1 && !marks.has(n.person.id)) marks.set(n.person.id, marks.size + 1);
+  return marks;
 }
 
 /** Flip a layout built left→right into top→bottom (generations become rows). */
@@ -125,7 +172,8 @@ export function buildLayout(
 ): LayoutData {
   const rootDatum = mode === 'pedigree'
     ? ancestorDatum(focusId, individuals, unions, maxDepth)
-    : descendantDatum(focusId, individuals, unions, maxDepth, new Set(), withSpouses);
+    : descendantDatum(focusId, individuals, unions, maxDepth, new Set(), withSpouses,
+        withSpouses ? bloodDescendants(focusId, individuals, unions) : new Set());
 
   if (!rootDatum) return { nodes: [], edges: [] };
   if (compact) {

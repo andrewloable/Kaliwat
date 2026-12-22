@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildLayout, buildCompleteLayout, CARD_W, CARD_H, LayoutNode, COMPACT_INDENT } from './pedigree-layout';
+import { buildLayout, buildCompleteLayout, repeatedPersonMarks, CARD_W, CARD_H, LayoutNode, COMPACT_INDENT } from './pedigree-layout';
 import { Individual, Union, UUID } from '../core/model/types';
 import { buildWholeLayout } from './whole-layout';
 import { generations } from '../core/relate/relate';
@@ -553,5 +553,86 @@ describe('whole-layout marriages between families', () => {
     const [l, r] = [at('A'), at('B')].sort((p, q) => p.x - q.x);
     expect([e.x1, e.y1, e.x2, e.y2]).toEqual([l.x + CARD_W / 2, l.y, r.x + CARD_W / 2, r.y]);
     expect(edges.filter((x) => x.sideBySide).map((x) => x.id).sort()).toEqual(['F1-spouses', 'F2-spouses']);
+  });
+});
+
+describe('repeatedPersonMarks', () => {
+  // Z → A, C.  A → X, C → Y.  X and Y are partners with child K (cousins who married).
+  const people = [
+    makeIndi('Z', 'Z', ['U1']), makeIndi('A', 'A', ['UA']), makeIndi('C', 'C', ['UC']),
+    makeIndi('WA', 'WA', ['UA']), makeIndi('WC', 'WC', ['UC']),
+    makeIndi('X', 'X', ['UXY']), makeIndi('Y', 'Y', ['UXY']), makeIndi('K', 'K'),
+  ];
+  const individuals = new Map(people.map(p => [p.id, p] as const));
+  const unions = new Map([
+    ['U1', makeUnion('U1', ['Z'], ['A', 'C'])],
+    ['UA', makeUnion('UA', ['A', 'WA'], ['X'])],
+    ['UC', makeUnion('UC', ['C', 'WC'], ['Y'])],
+    ['UXY', makeUnion('UXY', ['X', 'Y'], ['K'])],
+  ]);
+
+  it('finds people drawn on two cards because their cousin partner sits in another branch', () => {
+    const layout = buildCompleteLayout('Z', individuals, unions);
+    expect(new Set(layout.nodes.map(n => n.id)).size).toBe(layout.nodes.length); // card ids stay unique
+    expect([...repeatedPersonMarks(layout.nodes).keys()].sort()).toEqual(['X', 'Y']);
+  });
+
+  it('is empty when nobody is drawn twice', () => {
+    const plain = buildCompleteLayout('A', individuals, new Map([...unions].filter(([id]) => id !== 'UXY')));
+    expect(repeatedPersonMarks(plain.nodes).size).toBe(0);
+  });
+});
+
+// X (a son of A) married his cousin Y (a daughter of C); both are descendants of Z.
+describe('children of a cousin couple are drawn on one side', () => {
+  const sexed = (id: string, sex: 'M' | 'F', unions: string[] = []) => ({ ...makeIndi(id, id, unions), sex });
+  function tree(opts: { cFirst?: boolean; xSecondWife?: boolean; ySecondHusband?: boolean; wifeListedFirstHusbandSexUnknown?: boolean } = {}) {
+    const people = [
+      makeIndi('Z', 'Z', ['U1']), sexed('A', 'M', ['UA']), sexed('C', 'F', ['UC']), sexed('WA', 'F', ['UA']), sexed('HC', 'M', ['UC']),
+      { ...sexed('X', 'M', ['UXY', ...(opts.xSecondWife ? ['UXW'] : [])]), ...(opts.wifeListedFirstHusbandSexUnknown ? { sex: 'U' as const } : {}) },
+      sexed('Y', 'F', ['UXY', ...(opts.ySecondHusband ? ['UYH'] : [])]),
+      makeIndi('K', 'K'), sexed('W2', 'F', ['UXW']), sexed('H2', 'M', ['UYH']),
+    ];
+    const unions = new Map([
+      ['U1', makeUnion('U1', ['Z'], opts.cFirst ? ['C', 'A'] : ['A', 'C'])],
+      ['UA', makeUnion('UA', ['A', 'WA'], ['X'])],
+      ['UC', makeUnion('UC', ['HC', 'C'], ['Y'])],
+      ['UXY', makeUnion('UXY', opts.wifeListedFirstHusbandSexUnknown ? ['Y', 'X'] : ['X', 'Y'], ['K'])],
+      ...(opts.xSecondWife ? [['UXW', makeUnion('UXW', ['X', 'W2'], [])] as const] : []),
+      ...(opts.ySecondHusband ? [['UYH', makeUnion('UYH', ['H2', 'Y'], [])] as const] : []),
+    ]);
+    return buildCompleteLayout('Z', new Map(people.map((p) => [p.id, p] as const)), unions);
+  }
+  // The card K hangs from: 'UXY-Y' is Y's partner card in X's branch (father's side), 'UXY-X' is X's in Y's branch.
+  const kHangsFrom = (l: ReturnType<typeof tree>) => l.edges.filter((e) => e.targetId === 'K').map((e) => e.sourceId);
+
+  it('on the father\'s side, whichever branch is drawn first', () => {
+    expect(kHangsFrom(tree())).toEqual(['UXY-Y']);
+    expect(kHangsFrom(tree({ cFirst: true }))).toEqual(['UXY-Y']);
+  });
+
+  it('the couple still shows in the mother\'s branch, without the children', () => {
+    const l = tree({ cFirst: true });
+    expect(l.nodes.some((n) => n.id === 'UXY-X')).toBe(true);
+    expect(l.edges.filter((e) => e.sourceId === 'UXY-X')).toEqual([]);
+  });
+
+  it('a woman is never taken for the father: listed first, with the husband\'s sex not recorded, the husband is the father', () => {
+    expect(kHangsFrom(tree({ wifeListedFirstHusbandSexUnknown: true, cFirst: true }))).toEqual(['UXY-Y']);
+  });
+
+  it('on the wife\'s side when the father has several wives', () => {
+    expect(kHangsFrom(tree({ xSecondWife: true }))).toEqual(['UXY-X']);
+  });
+
+  it('on the husband\'s side when the mother has several husbands', () => {
+    expect(kHangsFrom(tree({ ySecondHusband: true, cFirst: true }))).toEqual(['UXY-Y']);
+  });
+
+  it('numbers each person drawn twice; both cards of a person share the number', () => {
+    const l = tree();
+    const marks = repeatedPersonMarks(l.nodes);
+    expect(new Set([marks.get('X'), marks.get('Y')])).toEqual(new Set([1, 2]));
+    expect(marks.has('K')).toBe(false);
   });
 });

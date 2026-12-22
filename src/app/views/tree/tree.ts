@@ -6,7 +6,7 @@ import {
 import { select } from 'd3-selection';
 import { zoom, ZoomBehavior, zoomIdentity } from 'd3-zoom';
 import { TreeStore } from '../../core/tree-store/tree.store';
-import { buildCompleteLayout, CARD_W, CARD_H, LayoutNode, LayoutEdge } from '../../layout/pedigree-layout';
+import { buildCompleteLayout, repeatedPersonMarks, CARD_W, CARD_H, LayoutNode, LayoutEdge } from '../../layout/pedigree-layout';
 import { buildWholeLayout } from '../../layout/whole-layout';
 import { Individual } from '../../core/model/types';
 import { MediaService } from '../../media/media.service';
@@ -15,6 +15,8 @@ import { fold, matchesTerms } from '../../core/search/search-util';
 import { PersonEditorComponent } from '../../ui/person-editor/person-editor';
 import { wrapToLines } from './wrap-text';
 import { ExportService } from '../../export/export.service';
+import { isDnaTested } from '../../core/edit/edit.service';
+import { isProvenDeceased } from '../../export/redaction/redaction';
 
 
 @Component({
@@ -60,6 +62,7 @@ export class TreeViewComponent implements AfterViewInit, OnDestroy {
 
   /** A card chosen in the drawing: focus that person and centre the view on them. */
   onCardChosen(id: string): void {
+    this.hoverPersonId.set(null); // the drawing moves under the pointer, so mouseleave may never come
     this.setFocus(id);
     this.centerOnFocus();
   }
@@ -113,6 +116,14 @@ export class TreeViewComponent implements AfterViewInit, OnDestroy {
     const compact = orientation === 'compact' ? this.compactRows() : false;
     return buildCompleteLayout(focusId, iMap, uMap, undefined, vertical, compact);
   });
+
+  /** People drawn on two cards (cousins who married, in "One person's line"), each with the number both cards show. */
+  readonly repeated = computed(() => repeatedPersonMarks(this.layout().nodes));
+  /** The person under the pointer or the keyboard focus: their other card is outlined too. */
+  readonly hoverPersonId = signal<string | null>(null);
+  /** Children marked adopted ("PEDI adopted" in the file) in any family. */
+  private readonly adoptedIds = computed(() =>
+    new Set(this.store.unions().flatMap((u) => u.childLinks.filter((c) => c.pedi?.toLowerCase() === 'adopted').map((c) => c.childId))));
 
   /** Who is drawn: everyone in the tree (default), or the selected person's ancestors and descendants. */
   readonly treeScope = signal<'everyone' | 'line'>('everyone');
@@ -269,7 +280,30 @@ export class TreeViewComponent implements AfterViewInit, OnDestroy {
     return `M${e.x1},${e.y1} C${mx},${e.y1} ${mx},${e.y2} ${e.x2},${e.y2}`;
   }
 
-  // Full, untruncated name — used for the card's aria-label.
+  protected readonly isDnaTested = isDnaTested;
+
+  isAdopted(p: Individual): boolean {
+    return this.adoptedIds().has(p.id);
+  }
+
+  /** Dead by the same rule the published tree uses: a death or burial record, or born 100 years ago or more. */
+  deceased(p: Individual): boolean {
+    return isProvenDeceased(p, { referenceYear: new Date().getFullYear(), thresholdYears: 100 });
+  }
+
+  /** The card's aria-label: the name, then in words what the marks on the card show. */
+  cardLabel(p: Individual): string {
+    const mark = this.repeated().get(p.id);
+    return [
+      this.displayName(p),
+      this.isAdopted(p) && 'adopted',
+      this.deceased(p) && 'deceased',
+      isDnaTested(p) && 'DNA tested',
+      mark && `same person as the other card marked ${mark}`,
+    ].filter(Boolean).join(', ');
+  }
+
+  // Full, untruncated name.
   displayName(p: Individual): string {
     const n = p.names[0];
     if (!n) return 'Unknown';

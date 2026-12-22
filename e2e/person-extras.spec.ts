@@ -194,7 +194,7 @@ test('connect as parent moves a child to the new parent; Remove disconnects', as
   // connect as parent → she moves; she is no longer their child
   await panel.getByRole('button', { name: 'As parent' }).click();
   await panel.getByPlaceholder(/Search someone to connect as parent/).fill('Lourdes');
-  await panel.locator('.connect-item', { hasText: 'Lourdes' }).click();
+  await panel.locator('.connect-picker:not([data-combine]) .connect-item', { hasText: 'Lourdes' }).click();
   await expect(panel.getByRole('button', { name: /Remove as child of Lourdes/ })).toBeVisible();
   await expect(panel.getByRole('button', { name: /Remove as child of .*Maria Santos/ })).toHaveCount(0);
 
@@ -215,10 +215,10 @@ test('connect as parent moves a child to the new parent; Remove disconnects', as
   // an existing link is refused with a message
   await panel.getByRole('button', { name: 'As parent' }).click();
   await panel.getByPlaceholder(/Search someone to connect as parent/).fill('Lourdes');
-  await panel.locator('.connect-item', { hasText: 'Lourdes' }).click();
+  await panel.locator('.connect-picker:not([data-combine]) .connect-item', { hasText: 'Lourdes' }).click();
   await panel.getByRole('button', { name: 'As parent' }).click();
   await panel.getByPlaceholder(/Search someone to connect as parent/).fill('Lourdes');
-  await panel.locator('.connect-item', { hasText: 'Lourdes' }).click();
+  await panel.locator('.connect-picker:not([data-combine]) .connect-item', { hasText: 'Lourdes' }).click();
   await expect(panel.getByRole('alert')).toContainText('already linked');
 });
 

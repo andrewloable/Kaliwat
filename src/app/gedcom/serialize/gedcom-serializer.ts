@@ -3,8 +3,11 @@ import { GedcomNode, Individual, TreeModel } from '../../core/model/types';
 function serializeNode(node: GedcomNode): string {
   const xref = node.xref ? `${node.xref} ` : '';
   const ptr = node.pointer ? ` ${node.pointer}` : '';
-  const val = node.value !== undefined && node.value !== '' ? ` ${node.value}` : '';
+  // The parser folds CONT lines into the value, so each further line of a value goes back out as its own CONT.
+  const [first, ...more] = (node.value ?? '').split(/\r?\n/);
+  const val = first ? ` ${first}` : '';
   return `${node.level} ${xref}${node.tag}${ptr}${val}\n` +
+    more.map((line) => `${node.level + 1} CONT${line ? ` ${line}` : ''}\n`).join('') +
     node.children.map(serializeNode).join('');
 }
 

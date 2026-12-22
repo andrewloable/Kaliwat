@@ -23,6 +23,7 @@ _Searchable people list with the same sample tree:_
 - Photos attached to people, stored as blobs in IndexedDB and round-tripped through `.gdz`.
 - Tree views: **pedigree**, **family DAG** (union nodes for marriages), and a **complete tree** layout, with pan/zoom.
 - **List view** with diacritic-insensitive search; inline person editing, relationship editing, and delete.
+- Editing tools: **combine** two records of one person, link a relative who is already in the tree, set the **order of children**, and mark people adopted, deceased or DNA tested (shown on the tree cards).
 - Kinship/relationship calculator, birthday/anniversary surfacing, and duplicate detection.
 - **PDF export** of the rendered tree.
 - Privacy-aware export: self-contained **HTML publish** (living people redacted, EXIF/GPS stripped), **passphrase-encrypted** `.gdz` (AES-GCM), and a fail-closed living-person **redaction** model.

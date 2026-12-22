@@ -1,5 +1,5 @@
 import { GedcomNode, Individual, Union, MediaObject, UUID } from '../model/types';
-import { individualFacts, unionEvents } from '../../gedcom/normalize/normalizer';
+import { individualFacts, unionEvents, sharedNotes } from '../../gedcom/normalize/normalizer';
 import { MergeSide, MergePlan, FactConflict } from './merge-plan';
 
 export type Choice = 'current' | 'incoming';
@@ -122,12 +122,11 @@ export function applyMerge(current: MergeSide, incoming: MergeSide, plan: MergeP
     return out;
   };
 
-  const snoteText = new Map<string, string>();
   const records = [
     ...current.records,
     ...plan.newRecords.filter((x) => incRecords.has(x) && !skipRecords.has(x)).map((x) => rewrite(incRecords.get(x)!)),
   ];
-  for (const r of records) if (r.tag === 'SNOTE' && r.xref) snoteText.set(r.xref, r.value ?? '');
+  const shared = sharedNotes(records);
 
   // People already in the tree.
   const incomingOf = new Map([...plan.personMatches].map(([inc, cur]) => [cur, incPeople.get(inc)!]));
@@ -188,7 +187,7 @@ export function applyMerge(current: MergeSide, incoming: MergeSide, plan: MergeP
       }
     }
     if (!raw) return cur;
-    return { ...cur, ...(cur.rawRef ? individualFacts(raw, snoteText) : {}), rawRef: raw, mediaIds };
+    return { ...cur, ...(cur.rawRef ? individualFacts(raw, shared) : {}), rawRef: raw, mediaIds };
   });
 
   // New people.
@@ -197,7 +196,7 @@ export function applyMerge(current: MergeSide, incoming: MergeSide, plan: MergeP
     const raw = inc.rawRef ? rewrite(inc.rawRef) : undefined;
     people.push({
       ...inc,
-      ...(raw ? individualFacts(raw, snoteText) : {}),
+      ...(raw ? individualFacts(raw, shared) : {}),
       sourceXref: inc.sourceXref && mapXref(inc.sourceXref),
       rawRef: raw,
       mediaIds: inc.mediaIds.map(addMedia),
@@ -208,15 +207,22 @@ export function applyMerge(current: MergeSide, incoming: MergeSide, plan: MergeP
   // Families already in the tree.
   const linkFor = (incUnion: Union | undefined, childId: UUID) => {
     const l = incUnion?.childLinks.find((c) => c.childId === childId);
-    return { pedi: l?.pedi, status: l?.status, citations: (l?.citations ?? []).map(mapXref), notes: l?.notes ?? [], childId: personId(childId) };
+    return { pedi: l?.pedi, status: l?.status, citations: (l?.citations ?? []).map(mapXref), notes: (l?.notes ?? []).map(mapXref), childId: personId(childId) };
   };
   const incomingUnionOf = new Map([...plan.familyMatches].map(([inc, cur]) => [cur, incUnions.get(inc)!]));
   const unions: Union[] = current.unions.map((cur) => {
     const kids = plan.newChildLinks.filter((l) => l.currentFamilyId === cur.id);
     const spouses = plan.newSpouseLinks.filter((l) => l.currentFamilyId === cur.id);
-    const raw = cur.rawRef ? mergedRaw(cur.rawRef, cur.id) : null;
-    if (!raw && !kids.length && !spouses.length) return cur;
     const inc = incomingUnionOf.get(cur.id);
+    let raw = cur.rawRef ? mergedRaw(cur.rawRef, cur.id) : null;
+    if (!raw && !kids.length && !spouses.length) return cur;
+    // The HUSB, WIFE and CHIL lines of who joins come along: the export looks there for the lines under them.
+    const joining = new Set([...kids.map((k) => k.incomingChildId), ...spouses.map((s) => s.incomingSpouseId)].map((id) => incPeople.get(id)?.sourceXref));
+    const lines = (inc?.rawRef?.children ?? []).filter((c) => ['HUSB', 'WIFE', 'CHIL'].includes(c.tag) && c.pointer && joining.has(c.pointer));
+    if (lines.length && cur.rawRef) {
+      raw ??= clone(cur.rawRef);
+      raw.children.push(...lines.map(rewrite));
+    }
     return {
       ...cur,
       ...(raw ? { rawRef: raw, events: unionEvents(raw) } : {}),

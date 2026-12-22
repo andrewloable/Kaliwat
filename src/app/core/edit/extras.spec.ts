@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { TreeStore } from '../tree-store/tree.store';
-import { EditService } from './edit.service';
+import { EditService, isDnaTested } from './edit.service';
 import { PersistenceService } from '../db/persistence.service';
 import { extractDetails } from '../../ui/person-editor/person-editor';
 import { lifeEventLabel } from '../model/life-events';
@@ -21,6 +21,20 @@ describe('EditService facts and life events', () => {
     service = TestBed.inject(EditService);
     store.setTreeId('extras-tree');
     id = service.createIndividual({ given: 'Ana', surname: 'López', sex: 'F' });
+  });
+
+  describe('DNA tested', () => {
+    const dnaNodes = () => person().rawRef!.children.filter((c) => c.tag === '_DNA');
+    it('on adds one "_DNA Y" to the record, twice still one; off removes it', () => {
+      expect(isDnaTested(person())).toBe(false);
+      service.setDnaTested(id, true);
+      service.setDnaTested(id, true);
+      expect(dnaNodes().map((c) => [c.level, c.value])).toEqual([[1, 'Y']]);
+      expect(isDnaTested(person())).toBe(true);
+      service.setDnaTested(id, false);
+      expect(dnaNodes()).toEqual([]);
+      expect(isDnaTested(person())).toBe(false);
+    });
   });
 
   describe('facts', () => {

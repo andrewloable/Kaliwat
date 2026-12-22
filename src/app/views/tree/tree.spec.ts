@@ -4,7 +4,7 @@ import { select } from 'd3-selection';
 import { zoomIdentity, ZoomBehavior } from 'd3-zoom';
 import { TreeViewComponent } from './tree';
 import { TreeStore } from '../../core/tree-store/tree.store';
-import type { Individual } from '../../core/model/types';
+import type { Individual, Union } from '../../core/model/types';
 import { CARD_W, CARD_H } from '../../layout/pedigree-layout';
 
 const person = (id: string, name: string): Individual => ({
@@ -121,5 +121,100 @@ describe('TreeViewComponent', () => {
     f.detectChanges();
 
     expect(label()).toBe('Centred on Pedro Cruz');
+  });
+
+  // The marks on a card: what the drawing shows is also said in the card's label.
+  describe('card marks', () => {
+    const child = (childId: string, pedi?: string) => ({ childId, pedi, citations: [], notes: [] });
+    const inFamilies = (p: Individual, ...ids: string[]): Individual => ({ ...p, unions: ids.map((unionId) => ({ unionId })) });
+    function show(people: Individual[], unions: Union[] = []) {
+      TestBed.configureTestingModule({ imports: [TreeViewComponent] });
+      const store = TestBed.inject(TreeStore);
+      store.setTreeId('tree-marks-test');
+      store.setIndividuals(people);
+      store.setUnions(unions);
+      const f = TestBed.createComponent(TreeViewComponent);
+      f.detectChanges();
+      const cards = () => Array.from((f.nativeElement as HTMLElement).querySelectorAll<SVGGElement>('g.card-node'));
+      const labelsWith = (mark: string) => cards().filter((c) => c.querySelector(mark)).map((c) => c.getAttribute('aria-label')).sort();
+      return { f, cards, labelsWith };
+    }
+
+    it('DNA tested: the badge and the label, on that card only', () => {
+      const rosa: Individual = { ...person('a', 'Rosa'), rawRef: { level: 0, tag: 'INDI', children: [{ level: 1, tag: '_DNA', value: 'Y', children: [] }] } };
+      const { labelsWith, cards } = show([rosa, person('b', 'Pedro')]);
+      expect(cards()).toHaveLength(2);
+      expect(labelsWith('.dna-badge')).toEqual(['Rosa Cruz, DNA tested']);
+    });
+
+    it('deceased: a death record or a birth over 100 years ago gives the corner band; a living person has none', () => {
+      const pedro: Individual = { ...person('b', 'Pedro'), events: [{ type: 'DEAT', citations: [], notes: [] }] };
+      const lola: Individual = { ...person('c', 'Lola'), events: [{ type: 'BIRT', date: '1850', citations: [], notes: [] }] };
+      const { labelsWith, cards } = show([person('a', 'Rosa'), pedro, lola]);
+      expect(labelsWith('.deceased-band')).toEqual(['Lola Cruz, deceased', 'Pedro Cruz, deceased']);
+      expect(cards().map((c) => c.getAttribute('aria-label'))).toContain('Rosa Cruz');
+    });
+
+    it('adopted: the badge on the child only, whatever the case of the file\'s PEDI value', () => {
+      const { labelsWith } = show(
+        [inFamilies(person('a', 'Rosa'), 'F1'), person('b', 'Juan'), person('c', 'Ana'), person('d', 'Luz')],
+        [{ id: 'F1', spouseIds: ['a'], events: [], childLinks: [child('b', 'adopted'), child('c', 'ADOPTED'), child('d', 'birth')] }],
+      );
+      expect(labelsWith('.adopted-badge')).toEqual(['Ana Cruz, adopted', 'Juan Cruz, adopted']);
+    });
+
+    // Z has A and C; A has X, C has Y; the cousins X and Y are partners with child K.
+    const cousins = () => show(
+      [inFamilies(person('Z', 'Z'), 'U1'), inFamilies(person('A', 'A'), 'UA'), inFamilies(person('C', 'C'), 'UC'),
+        inFamilies(person('X', 'X'), 'UXY'), inFamilies(person('Y', 'Y'), 'UXY'), person('K', 'K')],
+      [
+        { id: 'U1', spouseIds: ['Z'], events: [], childLinks: [child('A'), child('C')] },
+        { id: 'UA', spouseIds: ['A'], events: [], childLinks: [child('X')] },
+        { id: 'UC', spouseIds: ['C'], events: [], childLinks: [child('Y')] },
+        { id: 'UXY', spouseIds: ['X', 'Y'], events: [], childLinks: [child('K')] },
+      ],
+    );
+
+    it('cousins who married: both cards of a person carry one number in "One person\'s line", and none in "Everyone"', () => {
+      const { f, cards, labelsWith } = cousins();
+      expect(cards()).toHaveLength(6); // Everyone draws each person once
+      expect(labelsWith('.repeat-badge')).toEqual([]);
+
+      f.componentInstance.chooseScope('line');
+      f.detectChanges();
+      const of = (name: string) => cards().filter((c) => c.getAttribute('aria-label')!.startsWith(`${name} Cruz`));
+      const marks = (name: string) => of(name).map((c) => c.querySelector('.repeat-badge text')?.textContent?.trim());
+      expect(marks('X')).toHaveLength(2);
+      expect(new Set(marks('X')).size).toBe(1);
+      expect(new Set(marks('Y')).size).toBe(1);
+      expect([marks('X')[0], marks('Y')[0]].sort()).toEqual(['1', '2']);
+      expect(marks('K')).toEqual([undefined]);
+      expect(of('X')[0].getAttribute('aria-label')).toBe(`X Cruz, same person as the other card marked ${marks('X')[0]}`);
+    });
+
+    it('pointing at one card outlines the other card of that person; choosing it clears the outline', () => {
+      const { f, cards } = cousins();
+      f.componentInstance.chooseScope('line');
+      f.detectChanges();
+      const outlined = () => cards().filter((c) => c.classList.contains('same-person')).map((c) => c.getAttribute('aria-label')![0]);
+      const x = cards().find((c) => c.getAttribute('aria-label')!.startsWith('X Cruz'))!;
+      x.dispatchEvent(new Event('mouseenter'));
+      f.detectChanges();
+      expect(outlined()).toEqual(['X', 'X']);
+      x.dispatchEvent(new Event('mouseleave'));
+      f.detectChanges();
+      expect(outlined()).toEqual([]);
+      x.dispatchEvent(new Event('mouseenter'));
+      x.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      f.detectChanges();
+      expect(outlined()).toEqual([]);
+    });
+
+    it('a person drawn once is not outlined when pointed at', () => {
+      const { f, cards } = cousins();
+      cards()[0].dispatchEvent(new Event('mouseenter'));
+      f.detectChanges();
+      expect(cards().some((c) => c.classList.contains('same-person'))).toBe(false);
+    });
   });
 });

@@ -1,15 +1,15 @@
 import { Component, ElementRef, Injector, afterNextRender, computed, inject, signal, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TreeStore } from '../../core/tree-store/tree.store';
-import { EditService, PersonFormData, trimSet, TrimSide, validateFact, FACT_KINDS, FactKind } from '../../core/edit/edit.service';
+import { EditService, PersonFormData, trimSet, TrimSide, validateFact, FACT_KINDS, FactKind, isDnaTested } from '../../core/edit/edit.service';
 import { PhotoCropComponent } from '../photo-crop/photo-crop';
 import { trapModal } from '../dialog/modal-keys';
-import { QuickAddRelativeComponent } from './quick-add-relative';
+import { QuickAddRelativeComponent, peopleMatching } from './quick-add-relative';
 import type { RelativeKind } from '../../core/edit/relative-defaults';
 import { MediaService } from '../../media/media.service';
 import { ExportService } from '../../export/export.service';
 import { MAX_MEDIA_BYTES } from '../../gedcom/gedzip/gedzip';
-import { Individual, GedcomNode, GedcomEvent } from '../../core/model/types';
+import { Individual, GedcomNode, GedcomEvent, Union } from '../../core/model/types';
 import { LIFE_EVENT_TYPES, lifeEventLabel } from '../../core/model/life-events';
 
 type ConnectKind = 'parent' | 'partner' | 'child';
@@ -19,13 +19,6 @@ interface PersonDetail {
   value: string;
   href?: string; // mailto:/tel:/https: when the value is actionable
   node?: GedcomNode; // the record node it was read from, so it can be removed
-}
-
-function lifespan(indi: Individual): string {
-  const y = (t: string) => indi.events.find((e) => e.type === t)?.date?.match(/\d{4}/)?.[0];
-  const b = y('BIRT');
-  const d = y('DEAT');
-  return b || d ? `${b ?? '?'}–${d ?? ''}`.replace(/–$/, '') : '';
 }
 
 // GEDCOM escapes a literal '@' as '@@'.
@@ -155,6 +148,21 @@ const BIG_DELETE = 20;
               </label>
             }
           </fieldset>
+          <label class="dna-opt">
+            <input type="checkbox" name="dnaTested" [checked]="dnaTested()" (change)="dnaTested.set(dnaBox.checked)" #dnaBox />
+            <span>DNA tested</span>
+          </label>
+          <label class="dna-opt">
+            <!-- A death date or place already says so, and a record with sources or notes is never
+                 removed (setDeceased), so the box is ticked and fixed then. -->
+            <input type="checkbox" name="deceased" [checked]="deceased() || deathKept() || !!form.deathDate || !!form.deathPlace"
+              [disabled]="deathKept() || !!form.deathDate || !!form.deathPlace" (change)="deceased.set(deadBox.checked)" #deadBox
+              [attr.aria-describedby]="deathKept() ? 'deceased-kept' : null" />
+            <span>Deceased</span>
+          </label>
+          @if (deathKept()) {
+            <p class="hint" id="deceased-kept">The death record has sources or notes, so it stays.</p>
+          }
           <label>
             Facebook
             <input class="field-input" name="facebook" type="url" inputmode="url" autocomplete="off"
@@ -290,6 +298,11 @@ const BIG_DELETE = 20;
                   <span class="detail-label">Parents</span>
                   <span class="detail-line">
                     <span class="detail-value">{{ f.label }}</span>
+                    <label class="adopted-opt" [attr.title]="'Adopted by ' + f.label">
+                      <input type="checkbox" [attr.name]="'adopted-' + f.unionId" [checked]="f.adopted" [attr.aria-label]="'Adopted by ' + f.label"
+                        (change)="setAdopted(f.unionId, $any($event.target).checked)" />
+                      <span>Adopted</span>
+                    </label>
                     <button type="button" class="delete-link" [attr.aria-label]="'Remove as child of ' + f.label"
                       (click)="removeAsChild(f.unionId)">Remove as child</button>
                   </span>
@@ -317,6 +330,31 @@ const BIG_DELETE = 20;
                 </li>
               }
             </ul>
+                </div>
+              </details>
+            }
+            @if (childOrder().length) {
+              <details class="section">
+                <summary>Order of children</summary>
+                <div class="section-body">
+                  <p class="connect-note">The tree shows children in this order, and so does an exported file.</p>
+                  @for (g of childOrder(); track g.unionId) {
+                    <h3 class="order-title">{{ g.title }}</h3>
+                    <ol class="child-order">
+                      @for (r of g.rows; track r.childId) {
+                        <li>
+                          <span class="order-name">{{ r.name }}@if (r.self) {<em> (this person)</em>}</span>
+                          <span class="order-btns">
+                            <button type="button" class="rel-btn" [disabled]="r.first" [attr.data-move]="'up-' + g.unionId + '-' + r.childId"
+                              [attr.aria-label]="'Move ' + r.name + ' up'" (click)="moveChild(g.unionId, r.childId, -1)">Move up</button>
+                            <button type="button" class="rel-btn" [disabled]="r.last" [attr.data-move]="'down-' + g.unionId + '-' + r.childId"
+                              [attr.aria-label]="'Move ' + r.name + ' down'" (click)="moveChild(g.unionId, r.childId, 1)">Move down</button>
+                          </span>
+                        </li>
+                      }
+                    </ol>
+                  }
+                  <p class="sr-only" role="status">{{ orderStatus() }}</p>
                 </div>
               </details>
             }
@@ -349,6 +387,35 @@ const BIG_DELETE = 20;
                 </ul>
                 <button type="button" class="keep-btn" (click)="cancelConnect()">Cancel</button>
               </div>
+            }
+              </div>
+            </details>
+            <details class="section">
+              <summary>Combine with…</summary>
+              <div class="section-body connect-picker" data-combine>
+            <p class="connect-note">For a person entered twice. This person's name, dates and id stay; the other record's missing details, sources, notes, photos and family links are added here, then the other record is deleted. What you typed in this form is saved too.</p>
+            @if (combining(); as c) {
+              <span class="confirm-text">Combine {{ c.name }} {{ c.years }} into this person and delete that record?</span>
+              <div class="relatives">
+                <button type="button" class="keep-btn" (click)="combining.set(null)">Cancel</button>
+                <button type="button" class="confirm-delete" (click)="combine(c.id)">Combine</button>
+              </div>
+            } @else {
+              <input #mq class="field-input" type="search" autocomplete="off" name="combine-search"
+                aria-label="Search the other record of this person" placeholder="Search the other record…"
+                [value]="combineQuery()" (input)="combineQuery.set(mq.value)" (keydown.enter)="$event.preventDefault()" />
+              <ul class="connect-results">
+                @for (c of combineCandidates(); track c.id) {
+                  <li>
+                    <button type="button" class="connect-item" (click)="combining.set(c)">
+                      <span class="ci-name">{{ c.name }}</span>
+                      <span class="ci-years">{{ c.years }}</span>
+                    </button>
+                  </li>
+                } @empty {
+                  <li class="ci-empty">No matching people</li>
+                }
+              </ul>
             }
               </div>
             </details>
@@ -433,6 +500,9 @@ const BIG_DELETE = 20;
     .names { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.6rem; }
     .photo-col { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; }
     .sex { display: flex; gap: 0.5rem; border: none; margin: 0; padding: 0; }
+    .hint { margin: 0; font-size: 0.8125rem; color: var(--ink-soft); }
+    .adopted-opt { display: inline-flex; flex-direction: row; align-items: center; gap: 0.35rem; min-height: 44px; font-size: 0.8125rem; white-space: nowrap; }
+    .dna-opt { display: flex; flex-direction: row; align-items: center; gap: 0.5rem; min-height: 44px; }
     .sex legend { font-size: 0.8125rem; color: var(--ink-soft); padding: 0; margin-bottom: 0.3rem; }
     .sex-opt {
       flex: 1; flex-direction: row; align-items: center; justify-content: center; gap: 0.4rem;
@@ -490,6 +560,14 @@ const BIG_DELETE = 20;
       &:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
       &:disabled { opacity: 0.55; cursor: not-allowed; }
     }
+    .order-title { margin: 0.25rem 0 0; font-size: 0.875rem; font-weight: 600; color: var(--ink); }
+    .child-order { list-style: decimal inside; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+    .child-order li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; }
+    .child-order li::marker { color: var(--ink-soft); }
+    .order-name { flex: 1 1 8rem; min-width: 0; font-size: 0.9375rem; color: var(--ink); word-break: break-word; }
+    .order-btns { display: flex; gap: 0.4rem; }
+    .order-btns .rel-btn { min-height: 44px; }
+    .order-btns .rel-btn:disabled { opacity: 0.45; cursor: default; border-color: var(--line); color: var(--ink-soft); }
     .photo-row { display: flex; align-items: center; gap: 0.875rem; }
     .photo-thumb {
       width: 72px; height: 72px; object-fit: cover;
@@ -579,6 +657,11 @@ export class PersonEditorComponent {
   ];
   // Facebook link edited in the essentials block; applied on Save.
   readonly facebook = signal('');
+  // The "DNA tested" checkbox, written to the record as "_DNA Y" on Save.
+  readonly dnaTested = signal(false);
+  readonly deceased = signal(false);
+  /** The death record carries more than a date and place (sources, notes, a cause): Deceased cannot be unticked. */
+  readonly deathKept = signal(false);
   private fbNode: GedcomNode | undefined;
   private fbOriginal = '';
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
@@ -657,7 +740,7 @@ export class PersonEditorComponent {
   // The person's family links, each removable: their parents' family, partners, children.
   readonly relations = computed(() => {
     const id = this.state();
-    const none = { parents: [] as { unionId: string; label: string }[], partners: [] as { unionId: string; personId: string; name: string }[],
+    const none = { parents: [] as { unionId: string; label: string; adopted: boolean }[], partners: [] as { unionId: string; personId: string; name: string }[],
       children: [] as { unionId: string; childId: string; name: string }[], any: false };
     if (id === 'closed' || id === 'new') return none;
     const names = new Map(this.store.individuals().map((i) => [i.id, i.names[0]?.full || '(no name)']));
@@ -665,7 +748,10 @@ export class PersonEditorComponent {
     const unions = this.store.unions();
     const parents = unions
       .filter((u) => u.childLinks.some((c) => c.childId === id))
-      .map((u) => ({ unionId: u.id, label: u.spouseIds.map(nm).join(' & ') || '(parents not recorded)' }));
+      .map((u) => ({
+        unionId: u.id, label: u.spouseIds.map(nm).join(' & ') || '(parents not recorded)',
+        adopted: u.childLinks.find((c) => c.childId === id)?.pedi?.toLowerCase() === 'adopted',
+      }));
     const mine = unions.filter((u) => u.spouseIds.includes(id));
     const partners = mine.flatMap((u) => u.spouseIds.filter((s) => s !== id)
       .map((s) => ({ unionId: u.id, personId: s, name: nm(s) })));
@@ -673,18 +759,51 @@ export class PersonEditorComponent {
     return { parents, partners, children, any: parents.length + partners.length + children.length > 0 };
   });
 
+  // The children of each family the person is in, in their order: their own families first
+  // (children), then their parents' family (siblings). Only families with two or more children.
+  readonly childOrder = computed(() => {
+    const id = this.state();
+    if (id === 'closed' || id === 'new') return [];
+    const names = new Map(this.store.individuals().map((i) => [i.id, i.names[0]?.full || '(no name)']));
+    const nm = (x: string) => names.get(x) ?? '(unknown)';
+    const unions = this.store.unions().filter((u) => u.childLinks.length >= 2);
+    const rows = (u: Union) => u.childLinks.map((c, i, all) => ({
+      childId: c.childId, name: nm(c.childId), self: c.childId === id, first: i === 0, last: i === all.length - 1,
+    }));
+    const own = unions.filter((u) => u.spouseIds.includes(id)).map((u) => {
+      const others = u.spouseIds.filter((s) => s !== id).map(nm).join(' & ');
+      return { unionId: u.id, title: others ? `Children with ${others}` : 'Children', rows: rows(u) };
+    });
+    const parents = unions.filter((u) => u.childLinks.some((c) => c.childId === id)).map((u) => ({
+      unionId: u.id, title: `Siblings (children of ${u.spouseIds.map(nm).join(' & ') || 'parents not recorded'})`, rows: rows(u),
+    }));
+    return [...own, ...parents];
+  });
+  /** Said to screen readers after a move: "B is now 3 of 3." */
+  readonly orderStatus = signal('');
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
   // Connect-to-existing-person picker.
   readonly connectKind = signal<ConnectKind | null>(null);
   readonly connectQuery = signal('');
-  readonly connectCandidates = computed(() => {
-    const current = this.state();
-    const q = this.connectQuery().toLowerCase().trim();
-    return this.store.individuals()
-      .filter((i) => i.id !== current)
-      .map((i) => ({ id: i.id, name: i.names[0]?.full || '(no name)', years: lifespan(i) }))
-      .filter((c) => !q || c.name.toLowerCase().includes(q))
-      .slice(0, 30);
-  });
+  readonly connectCandidates = computed(() => peopleMatching(this.store.individuals(), this.connectQuery(), this.state()));
+  // "Combine with…": the other record of this person, then a confirm.
+  readonly combineQuery = signal('');
+  readonly combining = signal<{ id: string; name: string; years: string } | null>(null);
+  readonly combineCandidates = computed(() => peopleMatching(this.store.individuals(), this.combineQuery(), this.state()));
+
+  /** Combine the chosen record into this person, then reload the form with the filled-in details. */
+  combine(otherId: string): void {
+    const id = this.state();
+    this.combining.set(null);
+    if (id === 'closed' || id === 'new') return;
+    const err = this.editService.combineRefusal(id, otherId);
+    if (err) { this.error.set(err.message); return; }
+    // The form is loaded again below, so what was typed is saved first.
+    if (!this._writeForm()) return;
+    this.editService.combinePeople(id, otherId);
+    this.open(id);
+  }
 
   /** Open the dialog to add a new person ('new') or edit an existing one (id). */
   open(target: 'new' | string): void {
@@ -694,9 +813,14 @@ export class PersonEditorComponent {
     this.confirmingTrim.set(null);
     this.connectKind.set(null);
     this.connectQuery.set('');
+    this.combineQuery.set('');
+    this.combining.set(null);
     this.fbNode = undefined;
     this.fbOriginal = '';
     this.facebook.set('');
+    this.dnaTested.set(false);
+    this.deceased.set(false);
+    this.deathKept.set(false);
     if (target === 'new') {
       this.form = blankForm();
       this.state.set('new');
@@ -709,6 +833,9 @@ export class PersonEditorComponent {
     this.fbNode = fb?.node;
     this.fbOriginal = fb?.value ?? '';
     this.facebook.set(this.fbOriginal);
+    this.dnaTested.set(isDnaTested(indi));
+    this.deceased.set(indi.events.some((e) => e.type === 'DEAT'));
+    this.deathKept.set(!!indi.rawRef?.children.find((c) => c.tag === 'DEAT')?.children.some((c) => c.tag !== 'DATE' && c.tag !== 'PLAC'));
     this.form = indi2form(indi);
     this.state.set(target);
     this.armModal();
@@ -803,6 +930,12 @@ export class PersonEditorComponent {
     if (id !== 'closed' && id !== 'new') this.editService.removeChildLink(id, unionId);
   }
 
+  /** Mark the edited person adopted by the family `unionId`; it applies at once, like the Remove buttons. */
+  setAdopted(unionId: string, on: boolean): void {
+    const id = this.state();
+    if (id !== 'closed' && id !== 'new') this.editService.setAdopted(unionId, id, on);
+  }
+
   /** Remove the edited person as a spouse in the family `unionId`. */
   removeAsSpouse(unionId: string): void {
     const id = this.state();
@@ -812,6 +945,21 @@ export class PersonEditorComponent {
   /** Remove a child of the edited person (they stop being the person's child). */
   removeAsParent(childId: string, unionId: string): void {
     this.editService.removeChildLink(childId, unionId);
+  }
+
+  /** Move a child one place up or down, say so to screen readers and keep the focus on the moved person's button. */
+  moveChild(unionId: string, childId: string, step: -1 | 1): void {
+    this.editService.moveChild(unionId, childId, step);
+    const kids = this.store.unions().find((u) => u.id === unionId)?.childLinks ?? [];
+    const at = kids.findIndex((c) => c.childId === childId);
+    const name = this.store.individuals().find((i) => i.id === childId)?.names[0]?.full || '(no name)';
+    this.orderStatus.set(`${name} is now ${at + 1} of ${kids.length}.`);
+    // Angular moves the row in the page, and the browser may drop the focus: put it back.
+    afterNextRender(() => {
+      const q = (dir: string) => this.host.nativeElement.querySelector<HTMLButtonElement>(`[data-move="${dir}-${unionId}-${childId}"]`);
+      const same = q(step < 0 ? 'up' : 'down');
+      (same && !same.disabled ? same : q(step < 0 ? 'down' : 'up'))?.focus();
+    }, { injector: this.injector });
   }
 
   /** Add the typed fact to the person's record. */
@@ -887,19 +1035,26 @@ export class PersonEditorComponent {
       this.error.set('Please enter at least a given name or surname.');
       return;
     }
+    if (this._writeForm()) this.close();
+  }
+
+  /** Write the form to its person (a new one for 'new'). False, with the reason shown, when something typed is not valid. */
+  private _writeForm(): boolean {
     const state = this.state();
     const fb = this.facebook().trim();
     const fbChanged = fb !== this.fbOriginal;
     const bad = fbChanged && fb ? validateFact('facebook', fb) : null;
-    if (bad) { this.error.set(bad); return; }
-    if (state !== 'new' && !this._flushPending(state)) return;
+    if (bad) { this.error.set(bad); return false; }
+    if (state !== 'new' && !this._flushPending(state)) return false;
     const id = state === 'new' ? this.editService.createIndividual(this.form) : state;
     if (state !== 'new') this.editService.updateIndividual(state, this.form);
     if (fbChanged) {
       if (this.fbNode) this.editService.removeFact(id, this.fbNode);
       if (fb) this.editService.addFact(id, 'facebook', fb);
     }
-    this.close();
+    this.editService.setDnaTested(id, this.dnaTested());
+    this.editService.setDeceased(id, this.deceased() || !!this.form.deathDate || !!this.form.deathPlace);
+    return true;
   }
 
   /** Save what was typed into the fact / life-event rows but never added. False if it was invalid. */

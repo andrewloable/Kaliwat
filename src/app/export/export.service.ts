@@ -3,7 +3,7 @@ import { db } from '../core/db/kaliwat-db';
 import { TreeStore } from '../core/tree-store/tree.store';
 import { serializeAst } from '../gedcom/serialize/gedcom-serializer';
 import { exportGedzip } from '../gedcom/gedzip/gedzip';
-import { GedcomNode } from '../core/model/types';
+import { ChildLink, GedcomNode } from '../core/model/types';
 import { MediaService } from '../media/media.service';
 
 export interface BuiltFile {
@@ -103,6 +103,7 @@ export class ExportService {
           const famc = ptr('FAMC', ux);
           if (cl.pedi) famc.children.push(node('PEDI', cl.pedi, [], 2));
           if (cl.status) famc.children.push(node('STAT', cl.status, [], 2));
+          famc.children.push(...linkDetails(i.rawRef, ux, cl));
           base.children.push(famc);
         }
       }
@@ -115,11 +116,11 @@ export class ExportService {
       const rel: GedcomNode[] = [];
       for (const sid of u.spouseIds) {
         const sx = indiXref.get(sid);
-        if (sx) rel.push(ptr(indis.find((x) => x.id === sid)?.sex === 'F' ? 'WIFE' : 'HUSB', sx));
+        if (sx) rel.push({ ...ptr(indis.find((x) => x.id === sid)?.sex === 'F' ? 'WIFE' : 'HUSB', sx), children: under(u.rawRef, ['HUSB', 'WIFE'], sx) });
       }
       for (const cl of u.childLinks) {
         const cx = indiXref.get(cl.childId);
-        if (cx) rel.push(ptr('CHIL', cx));
+        if (cx) rel.push({ ...ptr('CHIL', cx), children: under(u.rawRef, ['CHIL'], cx) });
       }
       base.children = [...rel, ...base.children.filter((c) => !['HUSB', 'WIFE', 'CHIL'].includes(c.tag))];
       return base;
@@ -151,6 +152,24 @@ function node(tag: string, value?: string, children: GedcomNode[] = [], level = 
 
 function ptr(tag: string, pointer: string): GedcomNode {
   return { level: 1, tag, pointer, value: undefined, xref: undefined, children: [] };
+}
+
+/** The lines under the original record's own line (one of `tags`) for the person or family `xref`. */
+function under(raw: GedcomNode | undefined, tags: string[], xref: string): GedcomNode[] {
+  return (raw?.children ?? []).filter((c) => tags.includes(c.tag) && c.pointer === xref).flatMap((c) => cloneNode(c).children);
+}
+
+/**
+ * What a child's FAMC line carries besides PEDI and STAT: the lines of the original record's link to
+ * this family, then the notes and sources only the model has (a link that was moved, combined or merged).
+ * ponytail: those extra sources carry no PAGE or other sub-lines, because ChildLink keeps only the reference.
+ */
+function linkDetails(raw: GedcomNode | undefined, famXref: string, link: ChildLink): GedcomNode[] {
+  const own = under(raw, ['FAMC'], famXref).filter((d) => d.tag !== 'PEDI' && d.tag !== 'STAT');
+  const extra = (tag: string, values: string[]) => values
+    .filter((v) => v && !own.some((d) => d.tag === tag && (d.pointer ?? d.value) === v))
+    .map((v) => (/^@[^@]+@$/.test(v) ? { ...ptr(tag, v), level: 2 } : node(tag, v, [], 2)));
+  return [...own, ...extra('NOTE', link.notes), ...extra('SOUR', link.citations)];
 }
 
 function cloneNode(n: GedcomNode): GedcomNode {
